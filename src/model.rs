@@ -23,6 +23,45 @@ impl Rgb {
     pub fn to_hex(self) -> String {
         format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
     }
+    /// The special tile this colour stands for, if any (see `Finish`).
+    pub fn finish(self) -> Option<Finish> {
+        Finish::ALL.into_iter().find(|f| f.color() == self)
+    }
+    /// "Gold", or the hex code of an ordinary colour.
+    pub fn name(self) -> String {
+        self.finish().map(|f| f.label().to_string()).unwrap_or_else(|| self.to_hex())
+    }
+    /// For computed colours (from a picture, or averaged): never a special tile by accident.
+    pub fn plain(self) -> Rgb {
+        if self.finish().is_some() { Rgb(self.0, self.1, self.2 ^ 1) } else { self }
+    }
+}
+
+/// Special tiles that reflect. Each is kept as one reserved colour value, so designs, palettes
+/// and all the colour tools handle them like any other colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    Gold,
+    Silver,
+    Mirror,
+}
+
+impl Finish {
+    pub const ALL: [Finish; 3] = [Finish::Gold, Finish::Silver, Finish::Mirror];
+    pub fn color(self) -> Rgb {
+        match self {
+            Finish::Gold => Rgb(0xd1, 0xa1, 0x35),
+            Finish::Silver => Rgb(0xb7, 0xba, 0xbf),
+            Finish::Mirror => Rgb(0xd5, 0xe3, 0xe9),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Finish::Gold => "Gold",
+            Finish::Silver => "Silver",
+            Finish::Mirror => "Mirror",
+        }
+    }
 }
 
 /// Tiny deterministic random generator (SplitMix64).
@@ -440,7 +479,7 @@ impl Palette {
     }
     /// The name of a colour, if the palette has one.
     pub fn label(&self, c: Rgb) -> Option<&str> {
-        self.labels.get(&c.to_hex()).map(|s| s.as_str())
+        self.labels.get(&c.to_hex()).map(|s| s.as_str()).or(c.finish().map(Finish::label))
     }
 }
 
@@ -567,10 +606,12 @@ impl ColorSource<'_> {
                     self.palette[(rng.next_u64() % self.palette.len() as u64) as usize]
                 }
             }
-            ColorMode::Shades => self.base.shade(rng.sym() * 0.12),
+            // Gold, silver and mirror have no shades.
+            ColorMode::Shades if self.base.finish().is_some() => self.base,
+            ColorMode::Shades => self.base.shade(rng.sym() * 0.12).plain(),
             ColorMode::Photo => {
                 let c = match (self.photo, poly) {
-                    (Some((px, r)), Some(poly)) => px.average(r, poly).unwrap_or(self.base),
+                    (Some((px, r)), Some(poly)) => px.average(r, poly).map(Rgb::plain).unwrap_or(self.base),
                     _ => self.base,
                 };
                 if self.snap && !self.palette.is_empty() {
@@ -2193,6 +2234,20 @@ mod tests {
                 assert!((q.y - 100.0 - (p.width + p.gap)).abs() < 0.35, "drawn {drawn}: y {}", q.y);
             }
         }
+    }
+
+    #[test]
+    fn special_colours_are_kept_apart() {
+        for f in Finish::ALL {
+            let c = f.color();
+            assert_eq!((c.finish(), c.name()), (Some(f), f.label().to_string()));
+            assert_eq!(Rgb::hex(&c.to_hex()), c);
+            assert_eq!(c.plain().finish(), None);
+            let s = ColorSource { mode: ColorMode::Shades, base: c, ..Default::default() };
+            assert_eq!(s.pick_for(&mut Rng::new(1), None), c);
+        }
+        assert_eq!(Rgb(1, 2, 3).finish(), None);
+        assert_eq!(Rgb(1, 2, 3).plain(), Rgb(1, 2, 3));
     }
 
     #[test]

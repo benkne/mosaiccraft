@@ -478,7 +478,7 @@ impl MosaicApp {
                 let r = &self.doc.rows[ri];
                 let c = r.color_of(&r.tesserae[ti]);
                 self.current_color = c;
-                self.flash(format!("Picked {} from a tessera", c.to_hex()));
+                self.flash(format!("Picked {} from a tessera", c.name()));
                 return;
             }
         }
@@ -488,10 +488,11 @@ impl MosaicApp {
         };
         match px.around(&r, p, (self.params.width * 0.35).max(1.0)) {
             Some(c) => {
+                let c = c.plain();
                 let snapped = if self.photo_snap && !self.doc.palette.colors.is_empty() { nearest_in_palette(c, &self.doc.palette.colors) } else { c };
                 self.current_color = snapped;
                 if snapped != c {
-                    self.flash(format!("Photo colour {} → closest palette colour {}", c.to_hex(), snapped.to_hex()));
+                    self.flash(format!("Photo colour {} → closest palette colour {}", c.to_hex(), snapped.name()));
                 } else {
                     self.flash(format!("Picked {} from the photo", c.to_hex()));
                 }

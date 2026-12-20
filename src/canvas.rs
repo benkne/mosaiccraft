@@ -47,6 +47,54 @@ fn fill_poly(painter: &egui::Painter, pts: Vec<Pos2>, doc_poly: &[V2], fill: Col
     }
 }
 
+/// The sheen of gold, silver and mirror: light at the top left, darker at the bottom right.
+fn paint_sheen(painter: &egui::Painter, pts: &[Pos2], triangles: &[[usize; 3]], c: Rgb) {
+    let along = |p: &Pos2| p.x + p.y;
+    let lo = pts.iter().map(along).fold(f32::MAX, f32::min);
+    let hi = pts.iter().map(along).fold(f32::MIN, f32::max);
+    let mut mesh = Mesh::default();
+    for p in pts {
+        let t = (along(p) - lo) / (hi - lo).max(1e-3);
+        mesh.colored_vertex(*p, c32(c.shade(0.65 - 0.95 * t)));
+    }
+    for t in triangles {
+        mesh.add_triangle(t[0] as u32, t[1] as u32, t[2] as u32);
+    }
+    painter.add(EShape::mesh(mesh));
+}
+
+/// A filled colour swatch; gold, silver and mirror get their sheen.
+pub fn paint_swatch(painter: &egui::Painter, r: Rect, radius: u8, c: Rgb) {
+    painter.rect_filled(r, radius, c32(c));
+    if c.finish().is_some() {
+        let i = r.shrink(1.0 + radius as f32 * 0.25);
+        paint_sheen(painter, &[i.left_top(), i.right_top(), i.right_bottom(), i.left_bottom()], &[[0, 1, 2], [0, 2, 3]], c);
+    }
+}
+
+/// Gold, silver and mirror as three labelled buttons in a row; returns the one that was clicked.
+pub fn special_colours(ui: &mut egui::Ui, current: Rgb) -> Option<Rgb> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w = (ui.available_width() - 8.0) / 3.0;
+        for f in Finish::ALL {
+            let c = f.color();
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), Sense::click());
+            let on = c == current;
+            let edge = if on { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, if resp.hovered() { INK_MUTED } else { LINE_STRONG }) };
+            ui.painter().rect(r, 5.0, if on { ACCENT_SOFT } else { PAPER_RAISED }, edge, egui::StrokeKind::Inside);
+            let sw = Rect::from_min_size(r.min + egui::vec2(5.0, 5.0), egui::vec2(16.0, 16.0));
+            paint_swatch(ui.painter(), sw, 3, c);
+            ui.painter().text(Pos2::new(sw.right() + 5.0, r.center().y), egui::Align2::LEFT_CENTER, f.label(), FontId::proportional(12.0), INK_DIM);
+            if resp.on_hover_text(format!("{} tiles: they reflect the light in the Preview", f.label())).clicked() {
+                picked = Some(c);
+            }
+        }
+    });
+    picked
+}
+
 impl MosaicApp {
     fn view(&self) -> View {
         View { origin: self.canvas_rect.min + self.pan, zoom: self.zoom }
@@ -167,7 +215,7 @@ impl MosaicApp {
                     let r = Rect::from_min_size(at, egui::vec2(CELL, CELL));
                     let sw = ui.interact(r, ui.scope_id().with(("tile-colour", i)), Sense::click());
                     let inner = r.shrink(if sw.hovered() { 1.5 } else { 2.5 });
-                    ui.painter().rect_filled(inner, 5.0, c32(*c));
+                    paint_swatch(ui.painter(), inner, 5, *c);
                     let edge = if *c == color { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, Color32::from_black_alpha(50)) };
                     ui.painter().rect_stroke(inner, 5.0, edge, egui::StrokeKind::Outside);
                     let tip = self.doc.palette.label(*c).map(|l| format!("{l}\n{}", c.to_hex())).unwrap_or_else(|| c.to_hex());
@@ -177,6 +225,10 @@ impl MosaicApp {
                     }
                 }
             });
+            if let Some(c) = special_colours(ui, color) {
+                pick = Some(c);
+                ui.close();
+            }
             let wide = egui::vec2(ui.available_width(), 28.0);
             if ui.add(egui::Button::selectable(self.tile_menu_mix, "Other colour…").min_size(wide)).clicked() {
                 self.tile_menu_mix = !self.tile_menu_mix;
@@ -833,8 +885,13 @@ impl MosaicApp {
                 } else {
                     Stroke::NONE
                 };
-                fill_poly(painter, pts, &t.poly, c32(col), stroke);
-                if detail && sr.width().min(sr.height()) > 10.0 {
+                if col.finish().is_some() {
+                    paint_sheen(painter, &pts, &triangulate(&t.poly), col);
+                    fill_poly(painter, pts, &t.poly, Color32::TRANSPARENT, stroke);
+                } else {
+                    fill_poly(painter, pts, &t.poly, c32(col), stroke);
+                }
+                if detail && col.finish().is_none() && sr.width().min(sr.height()) > 10.0 {
                     // A soft glaze in the middle makes each piece read like cut stone or glass.
                     let c = centroid(&t.poly);
                     let inner: Vec<V2> = t.poly.iter().map(|p| c + (*p - c) * 0.72).collect();

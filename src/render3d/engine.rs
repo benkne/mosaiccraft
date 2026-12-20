@@ -148,6 +148,27 @@ pub struct MaterialParams {
     pub in_tile_var: f32,
 }
 
+/// Gold, silver and mirror tiles: smooth glass over metal, whatever the other tiles are made of.
+fn finish_params(f: Finish, base: &MaterialParams) -> MaterialParams {
+    let mirror = f == Finish::Mirror;
+    MaterialParams {
+        noise_amp: if mirror { 0.006 } else { 0.05 },
+        noise_scale: 4.0,
+        fine_amp: 0.0,
+        fine_scale: 1.0,
+        pits: 0.0,
+        bevel: base.bevel.min(0.5),
+        // Set at slightly different angles, so some pieces always catch the light.
+        tilt_deg: base.tilt_deg.max(3.0),
+        color_var: 0.02,
+        in_tile_var: 0.0,
+        ..*base
+    }
+}
+
+/// How strongly the room shows in the reflection (bright towards the light, dark away from it).
+const ROOM_CONTRAST: [f32; 4] = [0.0, 0.5, 0.5, 0.75];
+
 /// Preset light situations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LightPreset {
@@ -534,6 +555,8 @@ struct Tile {
     edges: Vec<(f32, f32, f32, f32, f32)>,
     /// Linear albedo.
     col: [f32; 3],
+    /// 0 = ordinary tile, else 1 + `Finish` (gold, silver, mirror).
+    metal: u8,
     /// Height of the face at the centroid (mm) and its slope (mm per mm).
     h0: f32,
     gx: f32,
@@ -584,12 +607,17 @@ fn bevel_profile(d: f32, b: f32) -> (f32, f32) {
 
 fn build_tiles(doc: &Document, s: f32, m: &MaterialParams, depth: f32) -> Vec<Tile> {
     let mut out = Vec::with_capacity(doc.tessera_count());
-    let tilt = m.tilt_deg.to_radians().tan();
+    let ordinary = m;
     for row in &doc.rows {
         for (i, t) in row.tesserae.iter().enumerate() {
             if t.poly.len() < 3 {
                 continue;
             }
+            let base = row.color_of(t);
+            let metal = base.finish().map_or(0, |f| f as u8 + 1);
+            let own = base.finish().map(|f| finish_params(f, ordinary));
+            let m = own.as_ref().unwrap_or(ordinary);
+            let tilt = m.tilt_deg.to_radians().tan();
             let seed = mix64(row.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0x1234_5678);
             let mut rng = Rng::new(seed);
             let pts: Vec<(f32, f32)> = t.poly.iter().map(|p| (p.x * s, p.y * s)).collect();
@@ -607,7 +635,6 @@ fn build_tiles(doc: &Document, s: f32, m: &MaterialParams, depth: f32) -> Vec<Ti
             // Small pieces get a narrower edge rounding.
             let bevel = m.bevel.min(area.sqrt() * 0.22);
             // Colour: the design colour with a slight per-piece variation of brightness and warmth.
-            let base = row.color_of(t);
             let mut col = [srgb_to_linear(base.0), srgb_to_linear(base.1), srgb_to_linear(base.2)];
             let bright = 1.0 + m.color_var * rng.sym();
             let warm = m.color_var * 0.35 * rng.sym();
@@ -624,6 +651,7 @@ fn build_tiles(doc: &Document, s: f32, m: &MaterialParams, depth: f32) -> Vec<Ti
                 pts,
                 edges,
                 col,
+                metal,
                 h0: depth + m.height_var * 0.5 * rng.sym(),
                 gx: mag * ang.cos(),
                 gy: mag * ang.sin(),
@@ -730,6 +758,8 @@ struct GPix {
     ggx: i16,
     ggy: i16,
     gao: u8,
+    /// See `Tile::metal`.
+    metal: u8,
 }
 
 /// The surface of the rendered board, computed once per design / material / resolution; the
@@ -833,9 +863,13 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
     let hmax = hm.iter().cloned().fold(0.0f32, f32::max);
 
     // Surface details smaller than ~1.5 px only flicker: keep them at least that big.
-    let noise_scale = m.noise_scale.max(2.0 / s);
-    let fine_scale = m.fine_scale.max(1.6 / s);
-    let fine_amp = m.fine_amp * (m.fine_scale / fine_scale).min(1.0).max(0.4);
+    let surface = |m: MaterialParams| {
+        let noise_scale = m.noise_scale.max(2.0 / s);
+        let fine_scale = m.fine_scale.max(1.6 / s);
+        let fine_amp = m.fine_amp * (m.fine_scale / fine_scale).min(1.0).max(0.4);
+        (m, noise_scale, fine_scale, fine_amp)
+    };
+    let surfaces = [surface(m), surface(finish_params(Finish::Gold, &m)), surface(finish_params(Finish::Silver, &m)), surface(finish_params(Finish::Mirror, &m))];
     let sand_scale = 0.25f32.max(2.0 / s);
     let ids = &ids;
 
@@ -869,6 +903,8 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
                     continue;
                 }
                 let t = &tiles[(id - 1) as usize];
+                let (m, noise_scale, fine_scale, fine_amp) = surfaces[t.metal as usize];
+                o.metal = t.metal;
                 let (d, qx, qy) = t.nearest(px, py);
                 let dmm = d / s;
                 let (_, slope) = bevel_profile(dmm, t.bevel);
@@ -1031,6 +1067,22 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
         [diffuse, spec]
     };
 
+    // Gold, silver and mirror: the tile colour times what the face reflects. A flat face on a
+    // flat board shows its design colour; faces turned towards the light are brighter.
+    let metal = |gx: f32, gy: f32, sh: f32, ao: f32, kind: u8| -> [f32; 2] {
+        let inv = 1.0 / (gx * gx + gy * gy + 1.0).sqrt();
+        let n = [-gx * inv, -gy * inv, inv];
+        let ndv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).clamp(0.0, 1.0);
+        let r = [2.0 * ndv * n[0] - v[0], 2.0 * ndv * n[1] - v[1], 2.0 * ndv * n[2] - v[2]];
+        let rl = (r[0] * l[0] + r[1] * l[1] + r[2] * l[2]).max(0.0);
+        let x = (rl - lw[2]) * 5.0;
+        let room = 1.0 + ROOM_CONTRAST[kind as usize] * x / (1.0 + x.abs());
+        let level = ((amb * ao + inten * lw[2].max(0.05) * (0.35 + 0.65 * sh)) * k).max(0.0);
+        // The lamp itself, seen in the face.
+        let glint = inten * sh * k * (0.35 * rl.powi(24) + 1.2 * rl.powi(220));
+        [level * room, glint]
+    };
+
     const BAND: usize = 16;
     let mut out = vec![0u8; w * h * 4];
     par_bands(&mut out, w * 4, BAND, |y0, band| {
@@ -1053,13 +1105,17 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
                     grout_px(true)
                 } else {
                     let sh = shadow(px, py, hm[i]);
-                    let lt = light(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, gloss);
+                    let lt = if p.metal > 0 {
+                        metal(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, p.metal)
+                    } else {
+                        light(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, gloss)
+                    };
                     let sp = lt[1] * (p.dirt as f32 / 255.0);
                     // Tilted towards the mirror angle, every flat top reflects the light at once.
                     // A soft knee holds that flash back so the tiles keep their colour; faint
                     // sheens stay as they are and the flat picture is unchanged.
                     const KNEE: f32 = 0.12;
-                    let sp = if tilted && sp > KNEE { KNEE + (sp - KNEE) / (1.0 + (sp - KNEE) * 8.0) } else { sp };
+                    let sp = if tilted && p.metal == 0 && sp > KNEE { KNEE + (sp - KNEE) / (1.0 + (sp - KNEE) * 8.0) } else { sp };
                     let mut c = [
                         p.alb[0] as f32 / ALB_Q * lt[0] + sp,
                         p.alb[1] as f32 / ALB_Q * lt[0] + sp,

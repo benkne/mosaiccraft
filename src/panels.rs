@@ -347,7 +347,7 @@ impl MosaicApp {
         ui.horizontal(|ui| {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), Sense::click());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(c.0, c.1, c.2));
+            crate::canvas::paint_swatch(p, rect, 10, c);
             p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, if resp.hovered() { INK_DIM } else { Color32::from_black_alpha(50) }), egui::StrokeKind::Inside);
             let resp = resp.on_hover_text("Click to mix a colour");
             egui::Popup::from_toggle_button_response(&resp).id(ui.scope_id().with("current-colour-popup")).show(|ui| {
@@ -358,7 +358,7 @@ impl MosaicApp {
             });
             ui.vertical(|ui| {
                 ui.add_space(3.0);
-                ui.label(RichText::new(c.to_hex()).font(FontId::new(14.0, theme::semibold())).color(INK));
+                ui.label(RichText::new(c.name()).font(FontId::new(14.0, theme::semibold())).color(INK));
                 ui.label(RichText::new("current colour").size(12.0).color(INK_MUTED));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -395,6 +395,10 @@ impl MosaicApp {
     /// The palette as a wrapping grid of swatches, with its menu.
     fn palette_grid(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
+        if let Some(c) = crate::canvas::special_colours(ui, self.current_color) {
+            self.current_color = c;
+        }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let name = if self.doc.palette.name.is_empty() { "Palette".to_string() } else { self.doc.palette.name.clone() };
             ui.label(RichText::new(name).font(FontId::new(12.5, theme::medium())).color(INK_DIM));
@@ -413,14 +417,13 @@ impl MosaicApp {
                 for (i, c) in self.doc.palette.colors.iter().enumerate() {
                     let selected = *c == self.current_color;
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(s, s), Sense::click());
-                    let col = Color32::from_rgb(c.0, c.1, c.2);
                     let p = ui.painter();
                     if selected {
                         p.rect_stroke(rect.expand(1.0), CornerRadius::same(7), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
-                        p.rect_filled(rect.shrink(3.5), CornerRadius::same(4), col);
+                        crate::canvas::paint_swatch(p, rect.shrink(3.5), 4, *c);
                     } else {
                         let rr = rect.shrink(if resp.hovered() { 0.0 } else { 1.0 });
-                        p.rect_filled(rr, CornerRadius::same(5), col);
+                        crate::canvas::paint_swatch(p, rr, 5, *c);
                         p.rect_stroke(rr, CornerRadius::same(5), Stroke::new(1.0, Color32::from_black_alpha(if resp.hovered() { 110 } else { 45 })), egui::StrokeKind::Inside);
                     }
                     if resp.clicked() {

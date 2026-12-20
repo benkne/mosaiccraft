@@ -60,6 +60,13 @@ The interface (screenshots: `screenshots/design.png`, `preview.png`, `tiles.png`
 - **Building guide (PDF)** (`guide.rs`, `pdf.rs`): A4 only; overview with numbered pages, colours and tiles per page, then the layout pages at actual or half size. Vector drawing with the app's fonts embedded, written without a PDF library. Page numbers are clickable.
 - **About** window: the text wraps evenly; link to the project and license.
 
+## 8. Tile menu, special tiles, straighter rows
+
+- **Right-click a tile** (Picture, Design and Tiles stages): change its colour or delete it.
+- **Gold, silver and mirror** (`Finish` in `model.rs`): reserved colour values with their own reflection in the Preview; named in all lists and never merged with similar colours.
+- Rows drawn **over existing tiles** go where they are drawn; before, they were pulled towards the rows underneath. Strokes that are straight apart from hand tremor become straight.
+- The paint brush and the eraser work while the Hand tool is selected.
+
 ## Tests
 
 `cargo test --release`: 39 pass (new tests for picture processing, rendering colour fidelity and shadows, tile classification and colour merging).

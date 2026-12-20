@@ -894,6 +894,46 @@ mod tests {
         d
     }
 
+    /// Gold, silver and mirror keep their design colour on a flat board and flash when it is turned.
+    #[test]
+    fn special_tiles_reflect() {
+        for mat in Material::ALL {
+            for f in Finish::ALL {
+                let col = f.color();
+                let d = single_tile_doc(col);
+                let st = RenderSettings { material: mat, ..Default::default() };
+                let g = build_gbuffer(&d, 4.0, &st);
+                let at = |t: Tilt| avg(&shade(&g, d.grout, &st, t), 60, 60, 100, 100);
+                let flat = at(Tilt::default());
+                let dist = ((flat[0] - col.0 as f32).powi(2) + (flat[1] - col.1 as f32).powi(2) + (flat[2] - col.2 as f32).powi(2)).sqrt();
+                assert!(dist < 60.0, "{mat:?} {f:?} rendered as {flat:?}");
+                let sum = |c: [f32; 3]| c[0] + c[1] + c[2];
+                // The light comes from the top left: half way between it and the viewer is the mirror angle.
+                let (to, away) = (sum(at(Tilt::new(-22.0, -22.0))), sum(at(Tilt::new(22.0, 22.0))));
+                assert!(to > away * 1.4, "{mat:?} {f:?}: towards {to} away {away}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn special_shots() {
+        let dir = shots();
+        let mut d = Document { width_mm: 180.0, height_mm: 130.0, ..Default::default() };
+        let p = RowParams::default();
+        let cols = [Finish::Gold.color(), Finish::Silver.color(), Finish::Mirror.color(), Rgb::hex("#c79a52")];
+        for i in 0..11 {
+            let y = 6.0 + i as f32 * p.spacing();
+            let src = ColorSource { base: cols[(i / 3).min(3)], ..Default::default() };
+            d.add_row(RowKind::Polyline, vec![v2(0.0, y), v2(180.0, y)], false, p.clone(), None, &src);
+        }
+        let st = RenderSettings::default();
+        let g = build_gbuffer(&d, 5.0, &st);
+        for (n, t) in [("flat", Tilt::default()), ("to", Tilt::new(-14.0, -14.0)), ("away", Tilt::new(14.0, 14.0))] {
+            shade(&g, d.grout, &st, t).save(dir.join(format!("special-{n}.png"))).unwrap();
+        }
+    }
+
     #[test]
     #[ignore]
     fn render_shots() {

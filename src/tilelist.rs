@@ -453,6 +453,14 @@ pub fn merge_colours(doc: &Document, tol: f32) -> HashMap<Rgb, Rgb> {
     let mut cols: Vec<(Rgb, usize)> = counts.into_iter().collect();
     cols.sort_by(|a, b| b.1.cmp(&a.1).then((a.0 .0, a.0 .1, a.0 .2).cmp(&(b.0 .0, b.0 .1, b.0 .2))));
     let mut map = HashMap::new();
+    // Gold, silver and mirror are materials of their own: never merged with a similar colour.
+    cols.retain(|(c, _)| {
+        let special = c.finish().is_some();
+        if special {
+            map.insert(*c, *c);
+        }
+        !special
+    });
     if tol <= 0.0 {
         for (c, _) in cols {
             map.insert(c, c);
@@ -496,7 +504,7 @@ pub fn merge_colours(doc: &Document, tol: f32) -> HashMap<Rgb, Rgb> {
         }
     }
     for k in cls {
-        let rep = Rgb((k.rgb[0] / k.n).round() as u8, (k.rgb[1] / k.n).round() as u8, (k.rgb[2] / k.n).round() as u8);
+        let rep = Rgb((k.rgb[0] / k.n).round() as u8, (k.rgb[1] / k.n).round() as u8, (k.rgb[2] / k.n).round() as u8).plain();
         for m in k.members {
             map.insert(m, rep);
         }
@@ -691,7 +699,7 @@ fn table_rows(tl: &TileList, prepared: &HashSet<GroupKey>) -> Vec<Vec<String>> {
     .collect::<Vec<_>>()];
     for g in &tl.groups {
         rows.push(vec![
-            g.key.color.to_hex(),
+            g.key.color.name(),
             g.key.stock.label().replace(" mm", ""),
             g.key.class.label().to_string(),
             g.count.to_string(),
@@ -779,8 +787,8 @@ pub fn to_svg(tl: &TileList, title: &str) -> String {
         body += &format!("<line x1=\"40\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#ccc\"/>\n", y - 8.0, w - 40.0, y - 8.0);
         body += &format!("<rect x=\"40\" y=\"{:.1}\" width=\"26\" height=\"26\" rx=\"4\" fill=\"{}\" stroke=\"#888\"/>\n", y, c.to_hex());
         let head = match total {
-            Some(t) => format!("{}  ·  {} pieces  ·  buy {} of {}", c.to_hex(), thousands(t.pieces), tiles(t.stock_tiles), s.label()),
-            None => c.to_hex(),
+            Some(t) => format!("{}  ·  {} pieces  ·  buy {} of {}", c.name(), thousands(t.pieces), tiles(t.stock_tiles), s.label()),
+            None => c.name(),
         };
         body += &txt(76.0, y + 18.0, 15.0, "600", "#222", &head);
         y += 34.0;
@@ -939,9 +947,9 @@ impl MosaicApp {
                         egui::Grid::new("tile-stock-grid").num_columns(4).spacing([10.0, 3.0]).show(ui, |ui| {
                             for c in &tl.colours {
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-                                ui.painter().rect_filled(r, 3, c32(c.color));
+                                crate::canvas::paint_swatch(ui.painter(), r, 3, c.color);
                                 ui.painter().rect_stroke(r, 3, Stroke::new(1.0, LINE_STRONG), egui::StrokeKind::Inside);
-                                ui.label(RichText::new(c.color.to_hex()).size(12.5).color(INK_DIM));
+                                ui.label(RichText::new(c.color.name()).size(12.5).color(INK_DIM));
                                 ui.label(RichText::new(format!("{} × {}", thousands(c.stock_tiles), c.stock.label())).strong());
                                 ui.label(RichText::new(format!("{} full + {} cut pieces", thousands(c.full), thousands(c.cut))).size(12.0).color(INK_MUTED));
                                 ui.end_row();
@@ -1042,9 +1050,9 @@ impl MosaicApp {
                                     ui.label(RichText::new(info).size(12.5).color(INK_DIM));
                                 } else {
                                     let (r, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), Sense::hover());
-                                    ui.painter().rect_filled(r, 4, c32(g.key.color));
+                                    crate::canvas::paint_swatch(ui.painter(), r, 4, g.key.color);
                                     ui.painter().rect_stroke(r, 4, Stroke::new(1.0, LINE_STRONG), egui::StrokeKind::Inside);
-                                    ui.label(RichText::new(g.key.color.to_hex()).font(egui::FontId::new(15.0, semibold())).color(ACCENT_TEXT));
+                                    ui.label(RichText::new(g.key.color.name()).font(egui::FontId::new(15.0, semibold())).color(ACCENT_TEXT));
                                     if let Some(t) = tl.colours.iter().find(|c| c.color == g.key.color && c.stock == g.key.stock) {
                                         ui.label(
                                             RichText::new(format!("{} pieces · buy {} of {}", thousands(t.pieces), tiles(t.stock_tiles), t.stock.label()))
@@ -1067,10 +1075,10 @@ impl MosaicApp {
                             });
                             cell(ui, widths[1], |ui| {
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
-                                ui.painter().rect_filled(r, 3, c32(g.key.color));
+                                crate::canvas::paint_swatch(ui.painter(), r, 3, g.key.color);
                                 ui.painter().rect_stroke(r, 3, Stroke::new(1.0, LINE_STRONG), egui::StrokeKind::Inside);
                             });
-                            cell(ui, widths[2], |ui| ui.label(RichText::new(g.key.color.to_hex()).size(12.5).color(dim(INK_DIM))));
+                            cell(ui, widths[2], |ui| ui.label(RichText::new(g.key.color.name()).size(12.5).color(dim(INK_DIM))));
                             cell(ui, widths[3], |ui| {
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(36.0, 24.0), Sense::hover());
                                 paint_icon(ui.painter(), r, g);
@@ -1130,7 +1138,7 @@ impl MosaicApp {
                     self.tile_list.highlighted = Some(k);
                     self.selection = Selection { tiles: g.members.clone(), ..Default::default() };
                     self.on_selection_changed();
-                    self.flash(format!("{} {} pieces in {} selected", thousands(g.count), g.key.class.label().to_lowercase(), g.key.color.to_hex()));
+                    self.flash(format!("{} {} pieces in {} selected", thousands(g.count), g.key.class.label().to_lowercase(), g.key.color.name()));
                 }
             }
             None => {}
@@ -1174,6 +1182,19 @@ mod tests {
 
     fn rect(x: f32, y: f32, l: f32, w: f32) -> Vec<V2> {
         vec![v2(x, y), v2(x + l, y), v2(x + l, y + w), v2(x, y + w)]
+    }
+
+    #[test]
+    fn gold_is_not_merged_with_a_similar_colour() {
+        let gold = Finish::Gold.color();
+        let near = gold.plain();
+        let mut d = Document::default();
+        for (y, c) in [(50.0, gold), (80.0, near)] {
+            d.add_row(RowKind::Polyline, vec![v2(0.0, y), v2(100.0, y)], false, RowParams::default(), None, &ColorSource { base: c, ..Default::default() });
+        }
+        let m = merge_colours(&d, 20.0);
+        assert_eq!(m[&gold], gold);
+        assert_eq!(m[&near].finish(), None);
     }
 
     #[test]
