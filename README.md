@@ -15,6 +15,7 @@
   <a href="https://github.com/benkne/mosaiccraft/releases/latest"><img src="https://img.shields.io/github/v/release/benkne/mosaiccraft?color=1f6f6b&label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20x64-2d3e50" alt="Platform: Windows x64">
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20egui-b84f30" alt="Built with Rust and egui">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6b665e" alt="License: MIT"></a>
 </p>
 
 <p align="center">
@@ -101,9 +102,13 @@ Add `-- --sample` to open the sample mosaic, and run the tests with `cargo test 
 - [Tile generation](docs/TILE_GENERATION.md): how rows are laid, trimmed and filled, and the research behind it
 - [Change notes](docs/CHANGES.md)
 
-## Fonts / Third-party licenses
+## License
 
-MosaicCraft's own source code is declared as MIT in `Cargo.toml`. That license does **not** apply to the bundled fonts, which stay under the SIL Open Font License 1.1:
+MosaicCraft is released under the [MIT License](LICENSE).
+
+### Fonts / Third-party licenses
+
+The MIT License does **not** apply to the bundled fonts, which stay under the SIL Open Font License 1.1:
 
 | Font | Author | License |
 | --- | --- | --- |
