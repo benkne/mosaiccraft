@@ -1,0 +1,1052 @@
+//! The drawing board: painting the mosaic and handling the pointer for each tool.
+
+use crate::app::*;
+use crate::geom::*;
+use crate::model::*;
+use crate::theme::*;
+use eframe::egui::{self, Color32, CursorIcon, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape as EShape, Stroke};
+
+#[derive(Clone, Copy)]
+pub struct View {
+    pub origin: Pos2,
+    pub zoom: f32,
+}
+
+impl View {
+    pub fn to_screen(&self, p: V2) -> Pos2 {
+        Pos2::new(self.origin.x + p.x * self.zoom, self.origin.y + p.y * self.zoom)
+    }
+    pub fn to_doc(&self, p: Pos2) -> V2 {
+        v2((p.x - self.origin.x) / self.zoom, (p.y - self.origin.y) / self.zoom)
+    }
+}
+
+fn c32(c: Rgb) -> Color32 {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+
+/// Paint a (possibly concave) polygon.
+fn fill_poly(painter: &egui::Painter, pts: Vec<Pos2>, doc_poly: &[V2], fill: Color32, stroke: Stroke) {
+    if pts.len() < 3 {
+        return;
+    }
+    if pts.len() <= 3 || is_convex(doc_poly) {
+        painter.add(EShape::convex_polygon(pts, fill, stroke));
+    } else {
+        let mut mesh = Mesh::default();
+        for p in &pts {
+            mesh.colored_vertex(*p, fill);
+        }
+        for t in triangulate(doc_poly) {
+            mesh.add_triangle(t[0] as u32, t[1] as u32, t[2] as u32);
+        }
+        painter.add(EShape::mesh(mesh));
+        if stroke.width > 0.0 {
+            painter.add(EShape::closed_line(pts, stroke));
+        }
+    }
+}
+
+impl MosaicApp {
+    fn view(&self) -> View {
+        View { origin: self.canvas_rect.min + self.pan, zoom: self.zoom }
+    }
+
+    pub fn canvas(&mut self, ui: &mut egui::Ui) {
+        let full = ui.available_rect_before_wrap();
+        let ruler = if self.show_rulers { 22.0 } else { 0.0 };
+        let rect = Rect::from_min_max(full.min + egui::vec2(ruler, ruler), full.max);
+        self.canvas_rect = rect;
+        if self.need_fit {
+            self.fit_view();
+        }
+        let resp = ui.interact(rect, egui::Id::unique("mosaic-canvas"), Sense::click_and_drag());
+
+        let panning = self.view_input(ui, &resp);
+        // Preview: right-drag tilts the board in the light (see render3d).
+        if self.view_mode == ViewMode::Realistic {
+            self.realistic_tilt_input(ui, &resp);
+        }
+        let view = self.view();
+        self.hover_doc = resp.hover_pos().map(|p| view.to_doc(p));
+        if !panning {
+            self.tool_input(ui, &resp, view);
+        }
+        let view = self.view();
+
+        let painter = ui.painter_at(rect);
+        self.paint(&painter, view, rect, ui);
+        if self.show_rulers {
+            self.paint_rulers(ui.painter(), full, rect, view);
+        }
+
+        if resp.hovered() {
+            let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+            let alt = ui.input(|i| i.modifiers.alt);
+            let near_corner = self.adjust_ref
+                && match (self.reference_rect(), resp.hover_pos()) {
+                    (Some((_, br)), Some(h)) => h.distance(self.view().to_screen(br)) <= 20.0,
+                    _ => false,
+                };
+            let icon = if panning || self.drag == Some(DragKind::Pan) {
+                CursorIcon::Grabbing
+            } else if (self.picking || alt) && !self.adjust_ref {
+                CursorIcon::Cell
+            } else if self.brush.is_some() && !self.adjust_ref {
+                CursorIcon::Crosshair
+            } else if near_corner || matches!(self.ref_drag, Some((true, _, _))) {
+                CursorIcon::ResizeNwSe
+            } else if self.adjust_ref {
+                CursorIcon::Move
+            } else if self.active_tool() == Tool::Hand || space {
+                CursorIcon::Grab
+            } else if self.drag == Some(DragKind::Move) {
+                CursorIcon::Move
+            } else {
+                match self.active_tool() {
+                    Tool::Rows | Tool::Tiles | Tool::GuideLines | Tool::Areas => CursorIcon::Crosshair,
+                    Tool::Fill => CursorIcon::PointingHand,
+                    _ => CursorIcon::Default,
+                }
+            };
+            ui.ctx().set_cursor_icon(icon);
+        }
+    }
+
+    /// Zoom and pan. Returns true while the board is being panned.
+    fn view_input(&mut self, ui: &egui::Ui, resp: &egui::Response) -> bool {
+        if resp.hovered() {
+            let (scroll, zoom, ptr) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
+            if let Some(ptr) = ptr {
+                if zoom != 1.0 {
+                    self.zoom_about(zoom, ptr);
+                } else if scroll.y != 0.0 {
+                    self.zoom_about((scroll.y / 300.0).exp(), ptr);
+                }
+                if scroll.x != 0.0 {
+                    self.pan.x += scroll.x;
+                }
+            }
+        }
+        let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
+        let pan_drag = resp.dragged_by(PointerButton::Middle)
+            || (resp.dragged_by(PointerButton::Primary) && (space || (self.active_tool() == Tool::Hand && !self.adjust_ref)) && matches!(self.drag, None | Some(DragKind::Pan)));
+        if pan_drag {
+            self.pan += resp.drag_delta();
+            if resp.dragged_by(PointerButton::Primary) {
+                self.drag = Some(DragKind::Pan);
+            }
+            return true;
+        }
+        if self.drag == Some(DragKind::Pan) {
+            if resp.drag_stopped() || !resp.dragged() {
+                self.drag = None;
+            }
+            return true;
+        }
+        false
+    }
+
+    // ------------------------------------------------------------------
+    // Hit testing
+
+    pub fn hit_tile(&self, p: V2, tol: f32) -> Option<(usize, usize)> {
+        for pass in 0..2 {
+            for (ri, r) in self.doc.rows.iter().enumerate().rev() {
+                for (ti, t) in r.tesserae.iter().enumerate().rev() {
+                    let b = Bounds::of(&t.poly);
+                    let grown = Bounds { min: b.min - v2(tol, tol), max: b.max + v2(tol, tol) };
+                    if !grown.contains(p) {
+                        continue;
+                    }
+                    let hit = if pass == 0 { point_in_polygon(p, &t.poly) } else { dist_point_polyline(p, &t.poly, true) <= tol };
+                    if hit {
+                        return Some((ri, ti));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn hit_shape_or_guide(&self, p: V2, tol: f32) -> (Option<u64>, Option<u64>) {
+        if self.show_guides {
+            for g in self.doc.guides.iter().rev() {
+                if dist_point_polyline(p, &g.pts, false) <= tol {
+                    return (None, Some(g.id));
+                }
+            }
+        }
+        if self.show_shapes {
+            for s in self.doc.shapes.iter().rev() {
+                if dist_point_polyline(p, &s.poly, true) <= tol {
+                    return (Some(s.id), None);
+                }
+            }
+        }
+        (None, None)
+    }
+
+    fn select_at(&mut self, p: V2, tol: f32, add: bool, tiles: bool) {
+        let mut sel = if add { self.selection.clone() } else { Selection::default() };
+        if let Some((ri, ti)) = self.hit_tile(p, tol) {
+            let id = self.doc.rows[ri].id;
+            sel.shape = None;
+            sel.guide = None;
+            if tiles {
+                sel.rows.clear();
+                let key = (id, ti);
+                if let Some(pos) = sel.tiles.iter().position(|k| *k == key) {
+                    sel.tiles.remove(pos);
+                } else {
+                    sel.tiles.push(key);
+                }
+            } else {
+                sel.tiles.clear();
+                if let Some(pos) = sel.rows.iter().position(|k| *k == id) {
+                    if add {
+                        sel.rows.remove(pos);
+                    }
+                } else {
+                    sel.rows.push(id);
+                }
+            }
+        } else {
+            let (s, g) = self.hit_shape_or_guide(p, tol * 2.0);
+            if s.is_some() || g.is_some() {
+                sel = Selection { shape: s, guide: g, ..Default::default() };
+            } else if !add {
+                sel = Selection::default();
+            }
+        }
+        if sel != self.selection {
+            self.selection = sel;
+            self.on_selection_changed();
+        }
+    }
+
+    fn selection_contains_point(&self, p: V2, tol: f32) -> bool {
+        if let Some((ri, ti)) = self.hit_tile(p, tol) {
+            let id = self.doc.rows[ri].id;
+            return self.selection.rows.contains(&id) || self.selection.tiles.contains(&(id, ti));
+        }
+        if let Some(s) = self.selection.shape.and_then(|id| self.doc.shape(id)) {
+            if point_in_polygon(p, &s.poly) || dist_point_polyline(p, &s.poly, true) <= tol * 2.0 {
+                return true;
+            }
+        }
+        if let Some(g) = self.selection.guide.and_then(|id| self.doc.guides.iter().find(|g| g.id == id)) {
+            if dist_point_polyline(p, &g.pts, false) <= tol * 2.0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The control point of the single selected row under the pointer.
+    fn ctrl_hit(&self, p: V2, tol: f32) -> Option<(u64, usize)> {
+        if self.selection.rows.len() != 1 {
+            return None;
+        }
+        let id = self.selection.rows[0];
+        let r = &self.doc.rows[self.doc.row_index(id)?];
+        if r.kind == RowKind::Single || r.ctrl.len() > 400 {
+            return None;
+        }
+        r.ctrl.iter().enumerate().filter(|(_, c)| c.dist(p) <= tol).min_by(|a, b| a.1.dist(p).partial_cmp(&b.1.dist(p)).unwrap()).map(|(i, _)| (id, i))
+    }
+
+    // ------------------------------------------------------------------
+    // Tools
+
+    fn tool_input(&mut self, ui: &egui::Ui, resp: &egui::Response, view: View) {
+        let tol = 5.0 / view.zoom;
+        let shift = ui.input(|i| i.modifiers.shift);
+        let ptr = resp.interact_pointer_pos().or(resp.hover_pos());
+        let p = ptr.map(|q| view.to_doc(q));
+        let origin = ui.input(|i| i.pointer.press_origin()).map(|q| view.to_doc(q));
+        let started = resp.drag_started_by(PointerButton::Primary);
+        let dragging = resp.dragged_by(PointerButton::Primary);
+        let stopped = resp.drag_stopped() && self.drag.is_some();
+        let clicked = resp.clicked();
+
+        // Eyedropper: the pick mode, or Alt+click with any tool.
+        let alt = ui.input(|i| i.modifiers.alt);
+        if (self.picking || alt) && self.drag.is_none() && !self.adjust_ref {
+            if clicked {
+                if let Some(p) = p {
+                    self.pick_color_at(p, tol, shift);
+                    self.picking = false;
+                }
+            }
+            return;
+        }
+
+        // Eraser and paint brush: drag across tesserae (a click works on one spot).
+        if let (Some(brush), false) = (self.brush, self.adjust_ref) {
+            let radius = self.brush_mm * 0.5;
+            let color = match brush {
+                Brush::Erase => None,
+                Brush::Paint => Some(self.current_color),
+            };
+            if started || clicked {
+                self.push_undo();
+                self.brushing = true;
+                self.brush_count = 0;
+                self.drag_last = origin.or(p).unwrap_or_default();
+                self.brush_count += self.doc.brush_at(self.drag_last, radius, color);
+            }
+            if self.brushing && (dragging || clicked) {
+                if let Some(p) = p {
+                    // Fill in between pointer samples so a quick stroke leaves no holes.
+                    let from = self.drag_last;
+                    let steps = ((p.dist(from) / (radius * 0.5).max(0.5)).ceil() as usize).max(1);
+                    for k in 1..=steps {
+                        let q = from.lerp(p, k as f32 / steps as f32);
+                        self.brush_count += self.doc.brush_at(q, radius, color);
+                    }
+                    self.drag_last = p;
+                }
+            }
+            if self.brushing && (resp.drag_stopped() || clicked || !resp.is_pointer_button_down_on()) {
+                self.brushing = false;
+                if self.brush_count == 0 {
+                    self.undo.pop();
+                } else {
+                    let what = if brush == Brush::Erase { "Removed" } else { "Recoloured" };
+                    self.flash(format!("{what} {} tesserae", self.brush_count));
+                    self.selection = Selection::default();
+                }
+            }
+            return;
+        }
+
+        // Moving and resizing the reference photo.
+        if self.adjust_ref {
+            self.adjust_reference_input(resp, p, origin, view);
+            return;
+        }
+
+        match self.active_tool() {
+            Tool::Rows => {
+                    if started {
+                        self.drag = Some(DragKind::Draw);
+                        self.stroke = origin.into_iter().collect();
+                    }
+                    if dragging && self.drag == Some(DragKind::Draw) {
+                        if let Some(p) = p {
+                            let min = (2.0 / view.zoom).max(0.3);
+                            if self.stroke.last().map(|l| l.dist(p) >= min).unwrap_or(true) {
+                                self.stroke.push(p);
+                            }
+                        }
+                    }
+                    if stopped && self.drag == Some(DragKind::Draw) {
+                        self.drag = None;
+                        self.commit_stroke(self.hug && !shift);
+                    }
+            }
+            Tool::Tiles => {
+                    if started {
+                        self.drag = Some(DragKind::Draw);
+                        self.drag_origin = origin.or(p).unwrap_or_default();
+                        self.drag_last = self.drag_origin;
+                    }
+                    if dragging && self.drag == Some(DragKind::Draw) {
+                        if let Some(p) = p {
+                            self.drag_last = p;
+                        }
+                    }
+                    if stopped && self.drag == Some(DragKind::Draw) {
+                        self.drag = None;
+                        let d = self.drag_last - self.drag_origin;
+                        if d.len() > 1.0 {
+                            self.last_angle = d.angle();
+                        }
+                        let o = self.drag_origin;
+                        self.place_tessera(o);
+                    } else if clicked {
+                        if let Some(p) = p {
+                            self.place_tessera(p);
+                        }
+                    }
+            }
+            Tool::GuideLines => {
+                if started {
+                    self.drag = Some(DragKind::Draw);
+                    self.stroke = origin.into_iter().collect();
+                }
+                if dragging && self.drag == Some(DragKind::Draw) {
+                    if let Some(p) = p {
+                        if shift && !self.stroke.is_empty() {
+                            self.stroke.truncate(1);
+                            self.stroke.push(p);
+                        } else if self.stroke.last().map(|l| l.dist(p) >= (2.0 / view.zoom).max(0.3)).unwrap_or(true) {
+                            self.stroke.push(p);
+                        }
+                    }
+                }
+                if stopped && self.drag == Some(DragKind::Draw) {
+                    self.drag = None;
+                    self.commit_guide();
+                }
+            }
+            Tool::Areas => match self.shape_kind {
+                ShapeKind::Rectangle | ShapeKind::Ellipse => {
+                    if started {
+                        self.drag = Some(DragKind::Draw);
+                        self.drag_origin = origin.or(p).unwrap_or_default();
+                        self.drag_last = self.drag_origin;
+                    }
+                    if dragging && self.drag == Some(DragKind::Draw) {
+                        if let Some(p) = p {
+                            self.drag_last = p;
+                        }
+                    }
+                    if stopped && self.drag == Some(DragKind::Draw) {
+                        self.drag = None;
+                        let poly = self.rect_or_ellipse(shift);
+                        let kind = self.shape_kind;
+                        self.add_shape(kind, poly);
+                    }
+                }
+                ShapeKind::Freehand => {
+                    if started {
+                        self.drag = Some(DragKind::Draw);
+                        self.stroke = origin.into_iter().collect();
+                    }
+                    if dragging && self.drag == Some(DragKind::Draw) {
+                        if let Some(p) = p {
+                            if self.stroke.last().map(|l| l.dist(p) >= (2.0 / view.zoom).max(0.3)).unwrap_or(true) {
+                                self.stroke.push(p);
+                            }
+                        }
+                    }
+                    if stopped && self.drag == Some(DragKind::Draw) {
+                        self.drag = None;
+                        let raw = std::mem::take(&mut self.stroke);
+                        if raw.len() > 3 {
+                            let mut closed = raw.clone();
+                            closed.push(raw[0]);
+                            let pts = smooth(&resample(&closed, 1.0), 3, true);
+                            let poly = simplify(&pts, 0.4);
+                            self.add_shape(ShapeKind::Freehand, poly);
+                        }
+                    }
+                }
+                ShapeKind::Polygon => {
+                    if resp.double_clicked() {
+                        self.finish_polygon();
+                    } else if clicked {
+                        if let Some(p) = p {
+                            if self.poly_pts.len() >= 3 && self.poly_pts[0].dist(p) <= tol * 2.0 {
+                                self.finish_polygon();
+                            } else if self.poly_pts.last().map(|l| l.dist(p) > tol * 0.5).unwrap_or(true) {
+                                self.poly_pts.push(p);
+                            }
+                        }
+                    }
+                }
+            },
+            Tool::Fill => {
+                if clicked {
+                    if let Some(p) = p {
+                        self.fill_at(p);
+                    }
+                }
+            }
+            Tool::Echo => {
+                if clicked {
+                    if let Some(p) = p {
+                        self.select_at(p, tol, shift, false);
+                    }
+                }
+            }
+            Tool::Select => self.edit_input(resp, p, origin, tol, shift),
+            Tool::Hand => {}
+        }
+    }
+
+    /// The photo's rectangle on the board (top-left, bottom-right).
+    pub fn reference_rect(&self) -> Option<(V2, V2)> {
+        let r = self.doc.reference.as_ref()?;
+        let (w, h) = self.doc.photo.as_ref().map(|p| (p.w, p.h)).or(self.ref_tex.as_ref().map(|t| (t.1[0] as u32, t.1[1] as u32)))?;
+        let h_mm = r.width_mm * h as f32 / w.max(1) as f32;
+        Some((r.offset, r.offset + v2(r.width_mm, h_mm)))
+    }
+
+    fn adjust_reference_input(&mut self, resp: &egui::Response, p: Option<V2>, origin: Option<V2>, view: View) {
+        let Some((_, br)) = self.reference_rect() else {
+            self.adjust_ref = false;
+            return;
+        };
+        if resp.drag_started_by(PointerButton::Primary) {
+            let o = origin.or(p).unwrap_or_default();
+            let near_corner = view.to_screen(o).distance(view.to_screen(br)) <= 20.0;
+            let r = self.doc.reference.as_ref().unwrap();
+            let start = (near_corner, r.offset, r.width_mm);
+            self.push_undo();
+            self.ref_drag = Some(start);
+            self.drag_origin = o;
+        }
+        if resp.dragged_by(PointerButton::Primary) {
+            if let (Some((resize, off0, w0)), Some(p)) = (self.ref_drag, p) {
+                let o = self.drag_origin;
+                if let Some(r) = &mut self.doc.reference {
+                    if resize {
+                        // Scale about the top-left corner, keeping the proportions.
+                        let diag0 = (o - off0).len().max(1.0);
+                        let s = ((p - off0).len() / diag0).max(0.02);
+                        r.width_mm = (w0 * s).max(5.0);
+                    } else {
+                        r.offset = off0 + (p - o);
+                    }
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            self.ref_drag = None;
+            // Rows coloured from the photo follow it.
+            if self.doc.rows.iter().any(|r| r.photo_snap.is_some()) {
+                self.flash("Tip: select rows and choose Recolour › From picture to read the colours again");
+            }
+        }
+    }
+
+    fn edit_input(&mut self, resp: &egui::Response, p: Option<V2>, origin: Option<V2>, tol: f32, shift: bool) {
+        let started = resp.drag_started_by(PointerButton::Primary);
+        let dragging = resp.dragged_by(PointerButton::Primary);
+        let stopped = resp.drag_stopped();
+        if resp.clicked() {
+            if let Some(p) = p {
+                let tiles = self.select_tiles;
+                self.select_at(p, tol, shift, tiles);
+            }
+            return;
+        }
+        if started {
+            let o = origin.or(p).unwrap_or_default();
+            self.drag_origin = o;
+            self.drag_last = o;
+            if let Some((row, idx)) = self.ctrl_hit(o, tol * 1.6) {
+                self.push_undo();
+                self.drag = Some(DragKind::Ctrl { row, idx });
+            } else if self.drag_select == DragSelect::Drag && self.selection_contains_point(o, tol) {
+                self.push_undo();
+                self.drag = Some(DragKind::Move);
+            } else if self.drag_select == DragSelect::Drag && (self.hit_tile(o, tol).is_some() || self.hit_shape_or_guide(o, tol * 2.0) != (None, None)) {
+                let tiles = self.select_tiles;
+                self.select_at(o, tol, shift, tiles);
+                self.push_undo();
+                self.drag = Some(DragKind::Move);
+            } else {
+                self.drag = Some(DragKind::Rect);
+            }
+        }
+        if dragging {
+            if let Some(p) = p {
+                match self.drag {
+                    Some(DragKind::Move) => {
+                        let d = p - self.drag_last;
+                        self.transform_selection(&|q| q + d, 1.0);
+                        self.drag_last = p;
+                    }
+                    Some(DragKind::Ctrl { row, idx }) => {
+                        if let Some(i) = self.doc.row_index(row) {
+                            if let Some(c) = self.doc.rows[i].ctrl.get_mut(idx) {
+                                *c = p;
+                            }
+                            self.doc.regenerate(i, None);
+                        }
+                        self.drag_last = p;
+                    }
+                    Some(DragKind::Rect) => self.drag_last = p,
+                    _ => {}
+                }
+            }
+        }
+        if stopped {
+            match self.drag {
+                Some(DragKind::Ctrl { row, .. }) => {
+                    if let Some(i) = self.doc.row_index(row) {
+                        if self.doc.rows[i].tesserae.is_empty() {
+                            self.doc.rows.remove(i);
+                            self.selection = Selection::default();
+                        } else {
+                            // The reshaped row may now lie on other pieces: settle them.
+                            self.doc.settle_row(row, self.draw_over);
+                            if self.doc.row_index(row).is_none() {
+                                self.selection = Selection::default();
+                            }
+                        }
+                    }
+                }
+                Some(DragKind::Move) => self.settle_selection(),
+                Some(DragKind::Rect) => {
+                    let b = Bounds::from_two(self.drag_origin, self.drag_last);
+                    let mut sel = if shift { self.selection.clone() } else { Selection::default() };
+                    for r in &self.doc.rows {
+                        if self.select_tiles {
+                            for (ti, t) in r.tesserae.iter().enumerate() {
+                                if b.contains(centroid(&t.poly)) && !sel.tiles.contains(&(r.id, ti)) {
+                                    sel.tiles.push((r.id, ti));
+                                }
+                            }
+                        } else if r.tesserae.iter().any(|t| b.contains(centroid(&t.poly))) && !sel.rows.contains(&r.id) {
+                            sel.rows.push(r.id);
+                        }
+                    }
+                    self.selection = sel;
+                    self.on_selection_changed();
+                }
+                _ => {}
+            }
+            self.drag = None;
+        }
+    }
+
+    fn rect_or_ellipse(&self, square: bool) -> Vec<V2> {
+        let a = self.drag_origin;
+        let mut b = self.drag_last;
+        if square {
+            let d = b - a;
+            let s = d.x.abs().max(d.y.abs());
+            b = a + v2(s * d.x.signum(), s * d.y.signum());
+        }
+        let bb = Bounds::from_two(a, b);
+        match self.shape_kind {
+            ShapeKind::Ellipse => {
+                let c = bb.center();
+                let rx = (bb.max.x - bb.min.x) * 0.5;
+                let ry = (bb.max.y - bb.min.y) * 0.5;
+                let seg = ((rx + ry) * 0.5).clamp(24.0, 160.0) as usize;
+                ellipse(c, rx, ry, seg)
+            }
+            _ => vec![bb.min, v2(bb.max.x, bb.min.y), bb.max, v2(bb.min.x, bb.max.y)],
+        }
+    }
+
+    fn stroke_ctrl(raw: &[V2], zoom: f32) -> Vec<V2> {
+        stroke_ctrl(raw, zoom)
+    }
+
+    /// The row a stroke becomes: its control points and how it is laid (after hugging its neighbours).
+    pub fn stroke_row(&self, raw: &[V2], zoom: f32, hug: bool) -> (Vec<V2>, RowParams) {
+        let mut ctrl = Self::stroke_ctrl(raw, zoom);
+        let mut params = self.params.clone();
+        params.anchor = 0.0;
+        if hug {
+            if let Some((c, side)) = self.doc.hug_stroke(&ctrl, &params) {
+                ctrl = c;
+                params.anchor = side;
+            }
+        }
+        (ctrl, params)
+    }
+
+    fn commit_stroke(&mut self, hug: bool) {
+        let raw = std::mem::take(&mut self.stroke);
+        if raw.len() < 2 || polyline_length(&raw) < self.params.length_min.min(self.params.length) * 0.6 {
+            return;
+        }
+        let (ctrl, mut params) = self.stroke_row(&raw, self.zoom, hug);
+        self.push_undo();
+        if self.draw_over {
+            params.auto_trim = false;
+        }
+        let keep = self.keep_inside_shape;
+        let over = self.draw_over;
+        let ids = self.add_row_mirrored(RowKind::Stroke, ctrl, false, params, keep, over);
+        if ids.is_empty() {
+            self.undo.pop();
+            self.flash("That stroke was too short for these tesserae");
+        }
+    }
+
+    fn place_tessera(&mut self, c: V2) {
+        let dir = v2(1.0, 0.0).rotate(self.last_angle);
+        self.push_undo();
+        let params = self.params.clone();
+        let keep = self.keep_inside_shape;
+        let over = self.draw_over;
+        let ids = self.add_row_mirrored(RowKind::Single, vec![c, c + dir], false, params, keep, over);
+        if ids.is_empty() {
+            self.undo.pop();
+        }
+    }
+
+    fn commit_guide(&mut self) {
+        let raw = std::mem::take(&mut self.stroke);
+        if raw.len() < 2 || polyline_length(&raw) < 3.0 {
+            return;
+        }
+        let pts = if raw.len() == 2 { resample(&raw, 2.0) } else { simplify(&smooth(&resample(&raw, 1.0), 4, false), 0.3) };
+        self.push_undo();
+        let mut last = None;
+        for m in self.mirror_maps() {
+            let id = self.doc.new_id();
+            self.doc.guides.push(Guide { id, pts: pts.iter().map(|p| m(*p)).collect() });
+            last = Some(id);
+        }
+        self.selection = Selection { guide: last, ..Default::default() };
+    }
+
+    // ------------------------------------------------------------------
+    // Painting
+
+    fn paint(&self, painter: &egui::Painter, view: View, rect: Rect, ui: &egui::Ui) {
+        painter.rect_filled(rect, 0.0, TABLE);
+        let board = Rect::from_min_max(view.to_screen(v2(0.0, 0.0)), view.to_screen(v2(self.doc.width_mm, self.doc.height_mm)));
+        // The board lies on the table: a soft shadow under it.
+        painter.add(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(55) }.as_shape(board, egui::CornerRadius::ZERO));
+        painter.add(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(45) }.as_shape(board, egui::CornerRadius::ZERO));
+        painter.rect_filled(board, 0.0, c32(self.doc.grout));
+
+        let paint_ref = |on_top: bool| {
+            if let (Some(r), Some((tex, size))) = (&self.doc.reference, &self.ref_tex) {
+                if r.visible && r.on_top == on_top {
+                    let h = r.width_mm * size[1] as f32 / size[0].max(1) as f32;
+                    let rr = Rect::from_min_max(view.to_screen(r.offset), view.to_screen(r.offset + v2(r.width_mm, h)));
+                    let a = (r.opacity.clamp(0.0, 1.0) * 255.0) as u8;
+                    painter.image(tex.id(), rr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(a));
+                }
+            }
+        };
+        paint_ref(false);
+
+        // Tesserae: the realistic render replaces the flat drawing when it is ready.
+        let realistic = self.view_mode == ViewMode::Realistic && self.paint_realistic(painter, view);
+        let hidden = self.hide_tiles && self.stage == Stage::Picture;
+        let visible = if realistic || hidden { Rect::NOTHING } else { rect.expand(4.0) };
+        let detail = view.zoom * self.params.width.max(4.0) > 14.0;
+        for r in &self.doc.rows {
+            for t in &r.tesserae {
+                let b = Bounds::of(&t.poly);
+                let sr = Rect::from_min_max(view.to_screen(b.min), view.to_screen(b.max));
+                if !visible.intersects(sr) {
+                    continue;
+                }
+                let col = r.color_of(t);
+                let pts: Vec<Pos2> = t.poly.iter().map(|p| view.to_screen(*p)).collect();
+                let stroke = if self.show_outlines {
+                    Stroke::new((view.zoom * 0.25).clamp(0.5, 1.2), c32(col.shade(-0.38)))
+                } else {
+                    Stroke::NONE
+                };
+                fill_poly(painter, pts, &t.poly, c32(col), stroke);
+                if detail && sr.width().min(sr.height()) > 10.0 {
+                    // A soft glaze in the middle makes each piece read like cut stone or glass.
+                    let c = centroid(&t.poly);
+                    let inner: Vec<V2> = t.poly.iter().map(|p| c + (*p - c) * 0.72).collect();
+                    let ip: Vec<Pos2> = inner.iter().map(|p| view.to_screen(*p)).collect();
+                    let glaze = col.shade(0.07);
+                    fill_poly(painter, ip, &inner, Color32::from_rgba_unmultiplied(glaze.0, glaze.1, glaze.2, 150), Stroke::NONE);
+                }
+            }
+        }
+        paint_ref(true);
+
+        // The photo's frame and resize handle while it is being adjusted.
+        if self.adjust_ref {
+            if let Some((tl, br)) = self.reference_rect() {
+                let rr = Rect::from_min_max(view.to_screen(tl), view.to_screen(br));
+                painter.rect_stroke(rr, 0.0, Stroke::new(3.5, HALO), egui::StrokeKind::Middle);
+                painter.rect_stroke(rr, 0.0, Stroke::new(1.5, SELECT), egui::StrokeKind::Middle);
+                let handle = Rect::from_center_size(rr.max, egui::vec2(14.0, 14.0));
+                painter.rect_filled(handle, 3.0, Color32::WHITE);
+                painter.rect_stroke(handle, 3.0, Stroke::new(2.0, SELECT), egui::StrokeKind::Inside);
+            }
+        }
+
+        // Shapes and guides (not in the realistic view: it shows the finished mosaic).
+        let realistic_view = self.view_mode == ViewMode::Realistic;
+        if self.show_shapes && !realistic_view {
+            for s in &self.doc.shapes {
+                let sel = self.selection.shape == Some(s.id);
+                let pts: Vec<Pos2> = s.poly.iter().map(|p| view.to_screen(*p)).collect();
+                let w = if sel { 2.2 } else { 1.6 };
+                painter.add(EShape::closed_line(pts.clone(), Stroke::new(w + 2.5, HALO)));
+                painter.add(EShape::closed_line(pts, Stroke::new(w, if sel { SELECT } else { SHAPE })));
+            }
+        }
+        if self.show_guides && !realistic_view {
+            for g in &self.doc.guides {
+                let sel = self.selection.guide == Some(g.id);
+                let pts: Vec<Pos2> = g.pts.iter().map(|p| view.to_screen(*p)).collect();
+                let w = if sel { 2.2 } else { 1.6 };
+                painter.add(EShape::line(pts.clone(), Stroke::new(w + 2.5, HALO)));
+                painter.extend(EShape::dashed_line(&pts, Stroke::new(w, if sel { SELECT } else { GUIDE }), 7.0, 5.0));
+            }
+        }
+
+        // Mirror axes.
+        let axis = Stroke::new(1.5, ACCENT);
+        let halo = Stroke::new(4.0, HALO);
+        if self.mirror_x {
+            let x = self.doc.width_mm * 0.5;
+            let l = [view.to_screen(v2(x, 0.0)), view.to_screen(v2(x, self.doc.height_mm))];
+            painter.line_segment(l, halo);
+            painter.extend(EShape::dashed_line(&l, axis, 10.0, 6.0));
+        }
+        if self.mirror_y {
+            let y = self.doc.height_mm * 0.5;
+            let l = [view.to_screen(v2(0.0, y)), view.to_screen(v2(self.doc.width_mm, y))];
+            painter.line_segment(l, halo);
+            painter.extend(EShape::dashed_line(&l, axis, 10.0, 6.0));
+        }
+
+        if !realistic_view {
+            self.paint_selection(painter, view);
+        }
+        self.paint_preview(painter, view, ui);
+    }
+
+    fn paint_selection(&self, painter: &egui::Painter, view: View) {
+        let sel_stroke = Stroke::new(1.8, SELECT);
+        let sel_halo = Stroke::new(4.0, HALO);
+        let outline = |poly: &[V2]| {
+            let pts: Vec<Pos2> = poly.iter().map(|p| view.to_screen(*p)).collect();
+            painter.add(EShape::closed_line(pts.clone(), sel_halo));
+            painter.add(EShape::closed_line(pts, sel_stroke));
+        };
+        for (id, ti) in &self.selection.tiles {
+            if let Some(i) = self.doc.row_index(*id) {
+                if let Some(t) = self.doc.rows[i].tesserae.get(*ti) {
+                    outline(&t.poly);
+                }
+            }
+        }
+        let tool = self.active_tool();
+        let show_handles = self.selection.rows.len() == 1 && matches!(tool, Tool::Select | Tool::Echo);
+        for id in &self.selection.rows {
+            let Some(i) = self.doc.row_index(*id) else { continue };
+            let r = &self.doc.rows[i];
+            for t in &r.tesserae {
+                outline(&t.poly);
+            }
+            if show_handles && r.kind != RowKind::Single && r.kind != RowKind::Cut {
+                let path: Vec<Pos2> = r.path().iter().map(|p| view.to_screen(*p)).collect();
+                painter.add(EShape::line(path.clone(), Stroke::new(3.5, HALO)));
+                painter.extend(EShape::dashed_line(&path, Stroke::new(1.5, HANDLE), 5.0, 4.0));
+                if r.ctrl.len() <= 400 && tool == Tool::Select {
+                    for c in &r.ctrl {
+                        painter.circle(view.to_screen(*c), 5.5, Color32::WHITE, Stroke::new(2.2, HANDLE));
+                    }
+                }
+            }
+        }
+        if let Some(b) = self.selection_bounds() {
+            if !self.selection.is_empty() && tool == Tool::Select {
+                let rr = Rect::from_min_max(view.to_screen(b.min), view.to_screen(b.max)).expand(6.0);
+                let frame = [rr.left_top(), rr.right_top(), rr.right_bottom(), rr.left_bottom(), rr.left_top()];
+                painter.add(EShape::line(frame.to_vec(), Stroke::new(3.0, HALO)));
+                painter.extend(EShape::dashed_line(&frame, Stroke::new(1.2, ACCENT), 4.0, 4.0));
+            }
+        }
+        if self.drag == Some(DragKind::Rect) {
+            let rr = Rect::from_two_pos(view.to_screen(self.drag_origin), view.to_screen(self.drag_last));
+            painter.rect_filled(rr, 0.0, Color32::from_rgba_unmultiplied(0x1f, 0x6f, 0x6b, 36));
+            painter.rect_stroke(rr, 0.0, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
+        }
+    }
+
+    fn paint_preview(&self, painter: &egui::Painter, view: View, ui: &egui::Ui) {
+        let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| self.canvas_rect.contains(*p));
+        let col = self.current_color;
+        let ghost = Color32::from_rgba_unmultiplied(col.0, col.1, col.2, 170);
+        let maps = self.mirror_maps();
+        if let (Some(brush), false) = (self.brush, self.adjust_ref) {
+            if let Some(h) = hover {
+                let r = (self.brush_mm * 0.5 * view.zoom).max(2.0);
+                let (fill, line) = match brush {
+                    Brush::Erase => (Color32::from_rgba_unmultiplied(255, 255, 255, 40), TERRACOTTA),
+                    Brush::Paint => (Color32::from_rgba_unmultiplied(col.0, col.1, col.2, 110), ACCENT),
+                };
+                painter.circle(h, r, fill, Stroke::new(4.0, HALO));
+                painter.circle_stroke(h, r, Stroke::new(1.8, line));
+                // Show which pieces the brush is over.
+                let p = view.to_doc(h);
+                for row in &self.doc.rows {
+                    for t in &row.tesserae {
+                        if centroid(&t.poly).dist(p) <= self.brush_mm * 0.5 || point_in_polygon(p, &t.poly) {
+                            painter.add(EShape::closed_line(t.poly.iter().map(|q| view.to_screen(*q)).collect(), Stroke::new(1.5, line)));
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        match self.active_tool() {
+            Tool::Rows => {
+                if self.drag == Some(DragKind::Draw) && self.stroke.len() >= 2 {
+                    let free = ui.input(|i| i.modifiers.shift);
+                    let (ctrl, params) = self.stroke_row(&self.stroke, view.zoom, self.hug && !free);
+                    let path = catmull_rom(&ctrl, 8);
+                    let mut rng = Rng::new(7);
+                    let tiles = lay_along(&path, false, &params, &mut rng);
+                    // In photo mode, show the colours the pieces will really get.
+                    let photo = if self.color_mode == ColorMode::Photo { self.photo_pair() } else { None };
+                    let palette = &self.doc.palette.colors;
+                    for m in &maps {
+                        for t in &tiles {
+                            let poly: Vec<V2> = t.poly.iter().map(|p| m(*p)).collect();
+                            let fill = match &photo {
+                                Some((px, r)) => match px.average(r, &poly) {
+                                    Some(c) => {
+                                        let c = if self.photo_snap && !palette.is_empty() { nearest_in_palette(c, palette) } else { c };
+                                        Color32::from_rgba_unmultiplied(c.0, c.1, c.2, 220)
+                                    }
+                                    None => ghost,
+                                },
+                                None => ghost,
+                            };
+                            let pts: Vec<Pos2> = poly.iter().map(|p| view.to_screen(*p)).collect();
+                            fill_poly(painter, pts, &poly, fill, Stroke::new(1.0, ACCENT.gamma_multiply(0.7)));
+                        }
+                    }
+                    let pts: Vec<Pos2> = self.stroke.iter().map(|p| view.to_screen(*p)).collect();
+                    painter.add(EShape::line(pts, Stroke::new(1.0, Color32::from_white_alpha(120))));
+                }
+                if let Some(h) = hover {
+                    let r = (self.params.width * 0.5 * view.zoom).max(3.0);
+                    painter.circle(h, r, Color32::from_white_alpha(40), Stroke::new(3.0, HALO));
+                    painter.circle_stroke(h, r, Stroke::new(1.2, INK.gamma_multiply(0.7)));
+                }
+            }
+            Tool::Tiles => {
+                let (center, angle) = if self.drag == Some(DragKind::Draw) {
+                    let d = self.drag_last - self.drag_origin;
+                    (Some(self.drag_origin), if d.len() > 1.0 { d.angle() } else { self.last_angle })
+                } else {
+                    (hover.map(|h| view.to_doc(h)), self.last_angle)
+                };
+                if let Some(c) = center {
+                    let dir = v2(1.0, 0.0).rotate(angle);
+                    let n = dir.perp();
+                    let hl = self.params.length * 0.5;
+                    let hw = self.params.width * 0.5;
+                    let poly = [c - dir * hl - n * hw, c + dir * hl - n * hw, c + dir * hl + n * hw, c - dir * hl + n * hw];
+                    for m in &maps {
+                        let pts: Vec<Pos2> = poly.iter().map(|p| view.to_screen(m(*p))).collect();
+                        painter.add(EShape::convex_polygon(pts, ghost, Stroke::new(1.0, SELECT)));
+                    }
+                    if self.drag == Some(DragKind::Draw) {
+                        painter.line_segment([view.to_screen(self.drag_origin), view.to_screen(self.drag_last)], Stroke::new(1.0, HANDLE));
+                    }
+                }
+            }
+            Tool::GuideLines => {
+                if self.drag == Some(DragKind::Draw) && self.stroke.len() >= 2 {
+                    for m in &maps {
+                        let pts: Vec<Pos2> = self.stroke.iter().map(|p| view.to_screen(m(*p))).collect();
+                        painter.extend(EShape::dashed_line(&pts, Stroke::new(1.5, GUIDE), 7.0, 5.0));
+                    }
+                }
+            }
+            Tool::Areas => {
+                let stroke = Stroke::new(1.8, SELECT);
+                match self.shape_kind {
+                    ShapeKind::Rectangle | ShapeKind::Ellipse => {
+                        if self.drag == Some(DragKind::Draw) {
+                            let shift = ui.input(|i| i.modifiers.shift);
+                            let poly = self.rect_or_ellipse(shift);
+                            for m in &maps {
+                                painter.add(EShape::closed_line(poly.iter().map(|p| view.to_screen(m(*p))).collect(), stroke));
+                            }
+                        }
+                    }
+                    ShapeKind::Freehand => {
+                        if self.stroke.len() >= 2 {
+                            painter.add(EShape::closed_line(self.stroke.iter().map(|p| view.to_screen(*p)).collect(), stroke));
+                        }
+                    }
+                    ShapeKind::Polygon => {
+                        if !self.poly_pts.is_empty() {
+                            let mut pts: Vec<Pos2> = self.poly_pts.iter().map(|p| view.to_screen(*p)).collect();
+                            if let Some(h) = hover {
+                                pts.push(h);
+                            }
+                            painter.add(EShape::line(pts, stroke));
+                            for (i, p) in self.poly_pts.iter().enumerate() {
+                                painter.circle(view.to_screen(*p), if i == 0 { 6.0 } else { 4.0 }, if i == 0 { SELECT } else { HANDLE }, Stroke::new(1.5, Color32::WHITE));
+                            }
+                        }
+                    }
+                }
+            }
+            Tool::Fill => {
+                if let Some(h) = hover {
+                    let p = view.to_doc(h);
+                    if let Some(s) = self.shape_at(p).and_then(|id| self.doc.shape(id)) {
+                        let pts: Vec<Pos2> = s.poly.iter().map(|q| view.to_screen(*q)).collect();
+                        fill_poly(painter, pts.clone(), &s.poly, Color32::from_rgba_unmultiplied(col.0, col.1, col.2, 60), Stroke::new(2.0, SELECT));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn paint_rulers(&self, painter: &egui::Painter, full: Rect, rect: Rect, view: View) {
+        let top = Rect::from_min_max(Pos2::new(rect.min.x, full.min.y), Pos2::new(full.max.x, rect.min.y));
+        let left = Rect::from_min_max(Pos2::new(full.min.x, rect.min.y), Pos2::new(rect.min.x, full.max.y));
+        let corner = Rect::from_min_max(full.min, rect.min);
+        let bg = RULER;
+        painter.rect_filled(top, 0.0, bg);
+        painter.rect_filled(left, 0.0, bg);
+        painter.rect_filled(corner, 0.0, bg);
+        painter.text(corner.center(), egui::Align2::CENTER_CENTER, "cm", FontId::proportional(10.0), INK_MUTED);
+        let tick = Stroke::new(1.0, INK_MUTED);
+        let font = FontId::proportional(10.5);
+
+        let mut major = 10.0f32;
+        for s in [10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0] {
+            major = s;
+            if s * view.zoom >= 56.0 {
+                break;
+            }
+        }
+        let minor = if major / 10.0 * view.zoom >= 5.0 { major / 10.0 } else { major / 5.0 };
+
+        // Top ruler.
+        let x0 = view.to_doc(Pos2::new(top.min.x, 0.0)).x;
+        let x1 = view.to_doc(Pos2::new(top.max.x, 0.0)).x;
+        let mut v = (x0 / minor).floor() * minor;
+        let clip_top = painter.with_clip_rect(top);
+        while v <= x1 {
+            let sx = view.to_screen(v2(v, 0.0)).x;
+            let is_major = (v / major).round() * major - v == 0.0 || ((v / major) - (v / major).round()).abs() < 1e-3;
+            let is_half = ((v / (major / 2.0)) - (v / (major / 2.0)).round()).abs() < 1e-3;
+            let h = if is_major { 10.0 } else if is_half { 6.0 } else { 3.5 };
+            clip_top.line_segment([Pos2::new(sx, top.max.y - h), Pos2::new(sx, top.max.y)], tick);
+            if is_major {
+                clip_top.text(Pos2::new(sx + 3.0, top.min.y + 2.0), egui::Align2::LEFT_TOP, fmt_num(v / 10.0), font.clone(), INK_DIM);
+            }
+            v += minor;
+        }
+        // Left ruler.
+        let y0 = view.to_doc(Pos2::new(0.0, left.min.y)).y;
+        let y1 = view.to_doc(Pos2::new(0.0, left.max.y)).y;
+        let mut v = (y0 / minor).floor() * minor;
+        let clip_left = painter.with_clip_rect(left);
+        while v <= y1 {
+            let sy = view.to_screen(v2(0.0, v)).y;
+            let is_major = ((v / major) - (v / major).round()).abs() < 1e-3;
+            let is_half = ((v / (major / 2.0)) - (v / (major / 2.0)).round()).abs() < 1e-3;
+            let w = if is_major { 10.0 } else if is_half { 6.0 } else { 3.5 };
+            clip_left.line_segment([Pos2::new(left.max.x - w, sy), Pos2::new(left.max.x, sy)], tick);
+            if is_major {
+                clip_left.text(Pos2::new(left.min.x + 2.0, sy + 3.0), egui::Align2::LEFT_TOP, fmt_num(v / 10.0), font.clone(), INK_DIM);
+            }
+            v += minor;
+        }
+        // Pointer markers.
+        if let Some(h) = self.hover_doc {
+            let s = view.to_screen(h);
+            clip_top.line_segment([Pos2::new(s.x, top.min.y), Pos2::new(s.x, top.max.y)], Stroke::new(1.5, ACCENT));
+            clip_left.line_segment([Pos2::new(left.min.x, s.y), Pos2::new(left.max.x, s.y)], Stroke::new(1.5, ACCENT));
+        }
+        painter.line_segment([top.left_bottom(), top.right_bottom()], Stroke::new(1.0, LINE_STRONG));
+        painter.line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, LINE_STRONG));
+    }
+}

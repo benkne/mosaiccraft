@@ -1,0 +1,28 @@
+[package]
+name = "mosaiccraft"
+version = "0.1.0"
+edition = "2021"
+description = "MosaicCraft - a Windows desktop app for designing artistic mosaics"
+license = "MIT"
+
+[[bin]]
+name = "mosaiccraft"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "persistence"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rfd = "0.15"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
