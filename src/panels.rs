@@ -398,10 +398,6 @@ impl MosaicApp {
     /// The palette as a wrapping grid of swatches, with its menu.
     fn palette_grid(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        if let Some(c) = crate::canvas::special_colours(ui, self.current_color) {
-            self.current_color = c;
-        }
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let name = if self.doc.palette.name.is_empty() { "Palette".to_string() } else { self.doc.palette.name.clone() };
             ui.label(RichText::new(name).font(FontId::new(12.5, theme::medium())).color(INK_DIM));

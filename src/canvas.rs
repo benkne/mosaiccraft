@@ -245,10 +245,6 @@ impl MosaicApp {
                     }
                 }
             });
-            if let Some(c) = special_colours(ui, color) {
-                pick = Some(c);
-                ui.close();
-            }
             let wide = egui::vec2(ui.available_width(), 28.0);
             if ui.add(egui::Button::selectable(self.tile_menu_mix, "Other colour…").min_size(wide)).clicked() {
                 self.tile_menu_mix = !self.tile_menu_mix;
@@ -257,6 +253,10 @@ impl MosaicApp {
                 let mut col = c32(color);
                 if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
                     pick = Some(Rgb(col.r(), col.g(), col.b()));
+                }
+                if let Some(c) = special_colours(ui, color) {
+                    pick = Some(c);
+                    ui.close();
                 }
             }
             ui.separator();
@@ -1329,7 +1329,7 @@ mod tests {
         let below = b.text(&format!("Delete {n} tiles")).expect("menu still open");
         let mut seen = Vec::new();
         for dx in [20.0, 60.0] {
-            b.click(Pos2::new(below.left() + dx, below.top() - 100.0), PointerButton::Primary);
+            b.click(Pos2::new(below.left() + dx, below.top() - 135.0), PointerButton::Primary);
             let now = b.colours(0);
             assert!(now.iter().all(|c| *c == now[0]), "one colour for all: {now:?}");
             assert_ne!(now, before);
@@ -1348,6 +1348,8 @@ mod tests {
         b.app.selection.rows = vec![b.app.doc.rows[1].id];
         let before = b.app.doc.tessera_count();
         b.menu_on(0);
+        assert!(b.text("Gold").is_none(), "only in the colour mixer");
+        b.click_text("Other colour…");
         b.click_text("Gold");
         let gold = Finish::Gold.color();
         assert_eq!(b.colours(0).iter().filter(|c| **c == gold).count(), 1);

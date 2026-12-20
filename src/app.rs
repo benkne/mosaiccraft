@@ -515,7 +515,7 @@ impl MosaicApp {
             return;
         };
         let board = Bounds { min: v2(0.0, 0.0), max: v2(self.doc.width_mm, self.doc.height_mm) };
-        let cols = px.main_colors(&r, board, n.clamp(2, 64));
+        let mut cols: Vec<Rgb> = px.main_colors(&r, board, n.clamp(2, 64)).into_iter().map(Rgb::plain).collect();
         if cols.is_empty() {
             self.flash("The photo does not cover the board");
             return;
@@ -523,8 +523,13 @@ impl MosaicApp {
         if undo {
             self.push_undo();
         }
-        self.flash(format!("Palette made from the picture: {} colours", cols.len()));
+        // Where the picture looks like gold, silver or mirror, that tile joins the palette, next to
+        // the real colour. Automatic filling leaves it out; it is there to be placed by hand.
+        let special = finishes_like(&cols);
+        let names: String = special.iter().map(|f| format!(" + {}", f.label())).collect();
+        self.flash(format!("Palette made from the picture: {} colours{names}", cols.len()));
         self.current_color = cols[0];
+        cols.extend(special.into_iter().map(Finish::color));
         self.doc.palette = Palette::new("From picture", cols);
     }
 

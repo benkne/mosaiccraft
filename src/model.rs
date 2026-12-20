@@ -129,13 +129,21 @@ fn lab_dist2(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 /// The palette colour that looks closest to `c`.
+/// The closest ordinary colour; gold, silver and mirror are only ever chosen by hand.
 pub fn nearest_in_palette(c: Rgb, palette: &[Rgb]) -> Rgb {
     let l = to_lab(c);
     palette
         .iter()
         .copied()
+        .filter(|p| p.finish().is_none())
         .min_by(|a, b| lab_dist2(to_lab(*a), l).partial_cmp(&lab_dist2(to_lab(*b), l)).unwrap())
         .unwrap_or(c)
+}
+
+/// The special tiles that look like one of these colours (within the tolerance of the tile list).
+pub fn finishes_like(colors: &[Rgb]) -> Vec<Finish> {
+    let near = |f: &Finish| colors.iter().any(|c| lab_dist2(to_lab(*c), to_lab(f.color())) <= 8.0 * 8.0);
+    Finish::ALL.into_iter().filter(near).collect()
 }
 
 /// The pixels of the reference photo, kept for reading colours.
@@ -600,10 +608,12 @@ impl ColorSource<'_> {
         match self.mode {
             ColorMode::Manual => self.base,
             ColorMode::Random => {
-                if self.palette.is_empty() {
+                // Gold, silver and mirror are placed by hand, not scattered.
+                let real: Vec<Rgb> = self.palette.iter().copied().filter(|c| c.finish().is_none()).collect();
+                if real.is_empty() {
                     self.base
                 } else {
-                    self.palette[(rng.next_u64() % self.palette.len() as u64) as usize]
+                    real[(rng.next_u64() % real.len() as u64) as usize]
                 }
             }
             // Gold, silver and mirror have no shades.
@@ -880,7 +890,7 @@ impl Document {
             }
             for t in &tiles {
                 let c = px.average(&r, &t.poly).unwrap_or(row.base_color);
-                row.colors[t.slot] = if snap && !pal.is_empty() { nearest_in_palette(c, &pal) } else { c };
+                row.colors[t.slot] = if snap && !pal.is_empty() { nearest_in_palette(c, &pal) } else { c.plain() };
             }
         } else if row.colors.len() < max_slot {
             let mut crng = Rng::new(row.seed ^ 0xC0105);
@@ -2234,6 +2244,23 @@ mod tests {
                 assert!((q.y - 100.0 - (p.width + p.gap)).abs() < 0.35, "drawn {drawn}: y {}", q.y);
             }
         }
+    }
+
+    #[test]
+    fn automatic_colours_are_never_special() {
+        let real = [Rgb(200, 30, 30), Rgb(30, 30, 200)];
+        let mut pal = real.to_vec();
+        pal.extend(Finish::ALL.map(Finish::color));
+        let mut rng = Rng::new(5);
+        let mix = ColorSource { mode: ColorMode::Random, palette: &pal, ..Default::default() };
+        for _ in 0..200 {
+            assert!(real.contains(&mix.pick_for(&mut rng, None)));
+        }
+        for f in Finish::ALL {
+            assert!(real.contains(&nearest_in_palette(f.color(), &pal)));
+        }
+        assert_eq!(finishes_like(&[Rgb(0xd0, 0x9f, 0x38), Rgb(200, 30, 30)]), [Finish::Gold]);
+        assert!(finishes_like(&real).is_empty());
     }
 
     #[test]
