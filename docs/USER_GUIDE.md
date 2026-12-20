@@ -18,8 +18,8 @@ The look is light: warm paper panels, ink text, a deep teal accent and terracott
 ## Features in detail
 
 - **Freehand andamento**: drag to draw a row; tesserae are laid along the curve, cut square to its flow, with optional pointed start/end pieces (rows narrow towards a point, like strands of hair).
-- **Gold, silver and mirror** tiles: three buttons above the palette and in the right-click menu of a tile. They reflect the light in the Preview (tilt the board to see it), are listed by name in the tile list and the building guide, and are never merged with a similar colour.
-- **Right-click a tile** to change its colour (palette or "Other colour…") or delete it. Not in the Preview, where the right button tilts the board.
+- **Gold, silver and mirror** tiles: three buttons above the palette, in the colour mixer (also when you right-click a palette swatch to edit it) and in the right-click menu of a tile. They reflect the light in the Preview (tilt the board to see it), are listed by name in the tile list and the building guide, and are never merged with a similar colour.
+- **Right-click a tile** to change its colour (palette or "Other colour…") or delete it. When the tile is part of a selection, this applies to all selected tiles. Not in the Preview, where the right button tilts the board.
 - **Rows laid against their neighbours**: a row drawn alongside one that is already laid settles one gap away from it and keeps the edge facing it straight, so hand-drawn rows lie snug and even. Rows that cross others, or are drawn over tiles already laid, stay as drawn; hold Shift while drawing to switch this off for one row.
 - **Eraser and paint brush**: drag across tesserae to remove them (X) or give them the current colour (B); `[` and `]` change the brush size.
 - **Precision tessera placement**: the Tiles tool places single pieces; drag to set their direction (T switches between Rows and Tiles).

@@ -164,10 +164,12 @@ impl Selection {
 }
 
 /// The tile whose right-click menu is open.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TileMenu {
     pub row: u64,
     pub tile: usize,
+    /// The tiles the menu acts on (row id, tile): the whole selection when the clicked tile is in it.
+    pub targets: Vec<(u64, usize)>,
     /// Length of the undo list after this menu's first change: all its colour changes are one step.
     pub undo_mark: Option<usize>,
 }

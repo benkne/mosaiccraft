@@ -152,22 +152,22 @@ pub struct MaterialParams {
 fn finish_params(f: Finish, base: &MaterialParams) -> MaterialParams {
     let mirror = f == Finish::Mirror;
     MaterialParams {
-        noise_amp: if mirror { 0.006 } else { 0.05 },
+        noise_amp: if mirror { 0.015 } else { 0.11 },
         noise_scale: 4.0,
         fine_amp: 0.0,
         fine_scale: 1.0,
         pits: 0.0,
         bevel: base.bevel.min(0.5),
         // Set at slightly different angles, so some pieces always catch the light.
-        tilt_deg: base.tilt_deg.max(3.0),
+        tilt_deg: base.tilt_deg.max(5.0),
         color_var: 0.02,
         in_tile_var: 0.0,
         ..*base
     }
 }
 
-/// How strongly the room shows in the reflection (bright towards the light, dark away from it).
-const ROOM_CONTRAST: [f32; 4] = [0.0, 0.5, 0.5, 0.75];
+/// How domed the faces are (slope per mm from the middle): the reflection runs across each piece.
+const DOME: [f32; 4] = [0.0, 0.016, 0.016, 0.008];
 
 /// Preset light situations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -921,6 +921,11 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
                 }
                 let mut gx = t.gx + slope * ux;
                 let mut gy = t.gy + slope * uy;
+                if t.metal > 0 {
+                    let dome = DOME[t.metal as usize];
+                    gx += dome * (px - t.cx) / s;
+                    gy += dome * (py - t.cy) / s;
+                }
                 // Waviness and grain of the face.
                 let (_, nx, ny) = fbm2(mx / noise_scale + t.ox, my / noise_scale + t.oy, t.seed);
                 gx += nx * m.noise_amp / noise_scale;
@@ -1067,26 +1072,50 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
         [diffuse, spec]
     };
 
-    // Gold, silver and mirror: the tile colour times what the face reflects. A flat face on a
-    // flat board shows its design colour; faces turned towards the light are brighter.
-    let metal = |gx: f32, gy: f32, sh: f32, ao: f32, kind: u8| -> [f32; 2] {
+    // Gold, silver and mirror reflect a room: bright on the side of the light, dark on the other,
+    // with two lamps near the viewer, so that some pieces flash even on a flat board.
+    let (ax, ay) = {
+        let d = (lw[0] * lw[0] + lw[1] * lw[1]).sqrt();
+        if d > 1e-3 { (lw[0] / d, lw[1] / d) } else { (0.0, -1.0) }
+    };
+    let eye = 2.4 * ((w * w + h * h) as f32).sqrt();
+    let smooth = |e0: f32, e1: f32, x: f32| {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let metal = |gx: f32, gy: f32, sh: f32, ao: f32, kind: u8, px: f32, py: f32| -> f32 {
         let inv = 1.0 / (gx * gx + gy * gy + 1.0).sqrt();
         let n = [-gx * inv, -gy * inv, inv];
-        let ndv = (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]).clamp(0.0, 1.0);
-        let r = [2.0 * ndv * n[0] - v[0], 2.0 * ndv * n[1] - v[1], 2.0 * ndv * n[2] - v[2]];
-        let rl = (r[0] * l[0] + r[1] * l[1] + r[2] * l[2]).max(0.0);
-        let x = (rl - lw[2]) * 5.0;
-        let room = 1.0 + ROOM_CONTRAST[kind as usize] * x / (1.0 + x.abs());
-        let level = ((amb * ao + inten * lw[2].max(0.05) * (0.35 + 0.65 * sh)) * k).max(0.0);
-        // The lamp itself, seen in the face.
-        let glint = inten * sh * k * (0.35 * rl.powi(24) + 1.2 * rl.powi(220));
-        [level * room, glint]
+        // The eye is at a finite distance, so the reflection changes across the board.
+        let e = [v[0] + (w as f32 * 0.5 - px) / eye, v[1] + (h as f32 * 0.5 - py) / eye, v[2]];
+        let el = 1.0 / (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
+        let e = [e[0] * el, e[1] * el, e[2] * el];
+        let nde = n[0] * e[0] + n[1] * e[1] + n[2] * e[2];
+        let r = tilt.to_world([2.0 * nde * n[0] - e[0], 2.0 * nde * n[1] - e[1], 2.0 * nde * n[2] - e[2]]);
+        // Towards the light, and across it.
+        let (u, c) = (r[0] * ax + r[1] * ay, -r[0] * ay + r[1] * ax);
+        let mirror = kind == 3;
+        let edge = if mirror { 0.02 } else { 0.07 };
+        // A lamp with a soft rim: position, half size, brightness.
+        let lamp = |u0: f32, c0: f32, hu: f32, hc: f32, b: f32| {
+            let f = |x: f32, half: f32| 1.0 - smooth(half - edge, half + edge, x.abs());
+            b * f(u - u0, hu) * f(c - c0, hc)
+        };
+        let room = if mirror { 0.22 + 0.9 * smooth(-0.22, 0.26, u) } else { 0.38 + 0.85 * smooth(-0.3, 0.3, u) };
+        let rl = (r[0] * lw[0] + r[1] * lw[1] + r[2] * lw[2]).max(0.0);
+        let lamps = lamp(0.22, 0.05, 0.085, 0.16, 2.6) + lamp(-0.16, -0.2, 0.05, 0.09, 1.5) + 4.0 * rl.powi(40)
+            // Further lamps and windows around the room, met when the board is turned.
+            + lamp(-0.42, 0.12, 0.06, 0.13, 1.8) + lamp(-0.72, -0.15, 0.06, 0.2, 1.6) + lamp(0.1, 0.5, 0.12, 0.05, 1.8) + lamp(0.05, -0.55, 0.12, 0.06, 1.8);
+        let level = (amb + inten * lw[2].max(0.05)) * k;
+        level * (0.7 + 0.3 * ao) * (room + lamps) * (0.45 + 0.55 * sh)
     };
 
     const BAND: usize = 16;
-    let mut out = vec![0u8; w * h * 4];
-    par_bands(&mut out, w * 4, BAND, |y0, band| {
-        let rows = band.len() / (w * 4);
+    let mut out = vec![[0u8; 4]; w * h];
+    // How far the highlights of the special tiles are brighter than the screen can show.
+    let mut glow = vec![0u8; w * h];
+    par_bands2(&mut out, &mut glow, w, BAND, |y0, band, glow| {
+        let rows = band.len() / w;
         for ry in 0..rows {
             let y = y0 + ry;
             let py = y as f32 + 0.5;
@@ -1106,7 +1135,7 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
                 } else {
                     let sh = shadow(px, py, hm[i]);
                     let lt = if p.metal > 0 {
-                        metal(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, p.metal)
+                        [metal(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, p.metal, px, py), 0.0]
                     } else {
                         light(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, gloss)
                     };
@@ -1115,12 +1144,20 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
                     // A soft knee holds that flash back so the tiles keep their colour; faint
                     // sheens stay as they are and the flat picture is unchanged.
                     const KNEE: f32 = 0.12;
-                    let sp = if tilted && p.metal == 0 && sp > KNEE { KNEE + (sp - KNEE) / (1.0 + (sp - KNEE) * 8.0) } else { sp };
+                    let sp = if tilted && sp > KNEE { KNEE + (sp - KNEE) / (1.0 + (sp - KNEE) * 8.0) } else { sp };
                     let mut c = [
                         p.alb[0] as f32 / ALB_Q * lt[0] + sp,
                         p.alb[1] as f32 / ALB_Q * lt[0] + sp,
                         p.alb[2] as f32 / ALB_Q * lt[0] + sp,
                     ];
+                    if p.metal > 0 {
+                        // Too bright for the screen: the highlight turns white and glows.
+                        let over = (c[0].max(c[1]).max(c[2]) - 0.9).max(0.0);
+                        for ch in &mut c {
+                            *ch += over * 0.55;
+                        }
+                        glow[ry * w + x] = q_u8(over * 0.5);
+                    }
                     if p.alpha < 255 {
                         let a = p.alpha as f32 / 255.0;
                         let gp = grout_px(false);
@@ -1130,7 +1167,7 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
                     }
                     c
                 };
-                let o = &mut band[(ry * w + x) * 4..(ry * w + x) * 4 + 4];
+                let o = &mut band[ry * w + x];
                 o[0] = lut.get(rgb[0]);
                 o[1] = lut.get(rgb[1]);
                 o[2] = lut.get(rgb[2]);
@@ -1138,7 +1175,24 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
             }
         }
     });
-    image::RgbaImage::from_raw(w as u32, h as u32, out).expect("buffer size")
+    if glow.iter().any(|g| *g > 0) {
+        let near = blur_u8(&glow, w, h, ((0.5 * s).round() as usize).max(1));
+        let wide = blur_u8(&glow, w, h, ((1.8 * s).round() as usize).max(2));
+        let (near, wide) = (&near, &wide);
+        par_bands(&mut out, w, BAND, |y0, band| {
+            for (i, o) in band.iter_mut().enumerate() {
+                let j = y0 * w + i;
+                let g = near[j] as f32 * 0.35 + wide[j] as f32 * 0.6;
+                if g >= 0.5 {
+                    // Slightly warm, like lamp light.
+                    for (ch, tint) in [1.0, 0.95, 0.85].into_iter().enumerate() {
+                        o[ch] = (255.0 - (255.0 - o[ch] as f32) * (1.0 - g * tint / 255.0).max(0.0)).round() as u8;
+                    }
+                }
+            }
+        });
+    }
+    image::RgbaImage::from_raw(w as u32, h as u32, out.into_flattened()).expect("buffer size")
 }
 
 /// Render the document as a lit relief, lying flat: `px_per_mm` pixels per millimetre.

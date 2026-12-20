@@ -355,6 +355,9 @@ impl MosaicApp {
                 if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
                     self.current_color = Rgb(col.r(), col.g(), col.b());
                 }
+                if let Some(c) = crate::canvas::special_colours(ui, c) {
+                    self.current_color = c;
+                }
             });
             ui.vertical(|ui| {
                 ui.add_space(3.0);
@@ -438,6 +441,10 @@ impl MosaicApp {
                         let mut col = Color32::from_rgb(c.0, c.1, c.2);
                         if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
                             edit = Some((i, Rgb(col.r(), col.g(), col.b())));
+                        }
+                        if let Some(c) = crate::canvas::special_colours(ui, *c) {
+                            edit = Some((i, c));
+                            ui.close();
                         }
                         if ui.button("Remove from palette").clicked() {
                             remove = Some(i);

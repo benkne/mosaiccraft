@@ -77,7 +77,7 @@ pub fn special_colours(ui: &mut egui::Ui, current: Rgb) -> Option<Rgb> {
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let w = (ui.available_width() - 8.0) / 3.0;
+        let w = (ui.available_width().min(264.0) - 8.0) / 3.0;
         for f in Finish::ALL {
             let c = f.color();
             let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), Sense::click());
@@ -181,11 +181,29 @@ impl MosaicApp {
             .interact_pointer_pos()
             .filter(|_| usable)
             .and_then(|q| self.hit_tile(view.to_doc(q), 2.0 / view.zoom))
-            .map(|(ri, ti)| TileMenu { row: self.doc.rows[ri].id, tile: ti, undo_mark: None });
+            .map(|(ri, ti)| {
+                let row = self.doc.rows[ri].id;
+                TileMenu { row, tile: ti, targets: self.menu_targets(row, ti), undo_mark: None }
+            });
+    }
+
+    /// The clicked tile, or every selected tile when it belongs to the selection.
+    fn menu_targets(&self, row: u64, tile: usize) -> Vec<(u64, usize)> {
+        let sel = &self.selection;
+        if !sel.rows.contains(&row) && !sel.tiles.contains(&(row, tile)) {
+            return vec![(row, tile)];
+        }
+        let mut all = sel.tiles.clone();
+        for r in self.doc.rows.iter().filter(|r| sel.rows.contains(&r.id)) {
+            all.extend((0..r.tesserae.len()).map(|t| (r.id, t)));
+        }
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     fn tile_menu_ui(&mut self, painter: &egui::Painter, resp: &egui::Response, view: View) {
-        let Some(menu) = self.tile_menu else { return };
+        let Some(menu) = self.tile_menu.clone() else { return };
         let found = self.doc.row_index(menu.row).and_then(|i| {
             let r = &self.doc.rows[i];
             r.tesserae.get(menu.tile).map(|t| (r.color_of(t), t.poly.clone()))
@@ -199,6 +217,7 @@ impl MosaicApp {
         painter.add(EShape::closed_line(pts, Stroke::new(2.5, SELECT)));
 
         let palette = self.doc.palette.colors.clone();
+        let n = menu.targets.len();
         let mut pick: Option<Rgb> = None;
         let mut delete = false;
         let shown = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -206,7 +225,8 @@ impl MosaicApp {
             const ACROSS: usize = 8;
             ui.set_width(CELL * ACROSS as f32);
             ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(egui::RichText::new("Tile colour").size(12.0).color(INK_MUTED));
+            let title = if n > 1 { format!("Colour of {n} selected tiles") } else { "Tile colour".into() };
+            ui.label(egui::RichText::new(title).size(12.0).color(INK_MUTED));
             egui::ScrollArea::vertical().max_height(CELL * 5.0).show(ui, |ui| {
                 let lines = palette.len().div_ceil(ACROSS);
                 let (area, _) = ui.allocate_exact_size(egui::vec2(CELL * ACROSS as f32, CELL * lines as f32), Sense::hover());
@@ -240,23 +260,29 @@ impl MosaicApp {
                 }
             }
             ui.separator();
-            if ui.add(egui::Button::new(egui::RichText::new("Delete tile").color(TERRACOTTA)).min_size(wide)).clicked() {
+            let what = if n > 1 { format!("Delete {n} tiles") } else { "Delete tile".into() };
+            if ui.add(egui::Button::new(egui::RichText::new(what).color(TERRACOTTA)).min_size(wide)).clicked() {
                 delete = true;
                 ui.close();
             }
         });
-        if let Some(c) = pick.filter(|c| *c != color) {
+        if let Some(c) = pick.filter(|c| n > 1 || *c != color) {
             if menu.undo_mark != Some(self.undo.len()) {
                 self.push_undo();
                 if let Some(m) = &mut self.tile_menu {
                     m.undo_mark = Some(self.undo.len());
                 }
             }
-            self.doc.set_tile_color(menu.row, menu.tile, c);
+            for (row, tile) in &menu.targets {
+                self.doc.set_tile_color(*row, *tile, c);
+            }
         }
         if delete {
             self.push_undo();
-            self.doc.remove_tile(menu.row, menu.tile);
+            // From the back, so the numbers of the tiles still to go stay right.
+            for (row, tile) in menu.targets.iter().rev() {
+                self.doc.remove_tile(*row, *tile);
+            }
             // Tile numbers in the row have shifted.
             self.selection = Selection::default();
         }

@@ -894,23 +894,41 @@ mod tests {
         d
     }
 
-    /// Gold, silver and mirror keep their design colour on a flat board and flash when it is turned.
+    /// Gold, silver and mirror show strong highlights, stay near their colour on the whole, and
+    /// change a lot when the board is turned.
     #[test]
     fn special_tiles_reflect() {
         for mat in Material::ALL {
             for f in Finish::ALL {
-                let col = f.color();
-                let d = single_tile_doc(col);
+                let mut d = Document { width_mm: 180.0, height_mm: 130.0, ..Default::default() };
+                let p = RowParams::default();
+                let src = ColorSource { base: f.color(), ..Default::default() };
+                for i in 0..11 {
+                    let y = 6.0 + i as f32 * p.spacing();
+                    d.add_row(RowKind::Polyline, vec![v2(0.0, y), v2(180.0, y)], false, p.clone(), None, &src);
+                }
                 let st = RenderSettings { material: mat, ..Default::default() };
-                let g = build_gbuffer(&d, 4.0, &st);
-                let at = |t: Tilt| avg(&shade(&g, d.grout, &st, t), 60, 60, 100, 100);
+                let g = build_gbuffer(&d, 3.0, &st);
+                let at = |t: Tilt| {
+                    let img = shade(&g, d.grout, &st, t);
+                    let mut lum: Vec<f32> = d.rows.iter().flat_map(|r| &r.tesserae).map(|t| {
+                        let c = centroid(&t.poly) * 3.0;
+                        let (x, y) = (c.x as u32, c.y as u32);
+                        let a = avg(&img, x.saturating_sub(6), y.saturating_sub(6), (x + 6).min(img.width()), (y + 6).min(img.height()));
+                        (a[0] + a[1] + a[2]) / 3.0
+                    }).collect();
+                    lum.sort_by(f32::total_cmp);
+                    lum
+                };
                 let flat = at(Tilt::default());
-                let dist = ((flat[0] - col.0 as f32).powi(2) + (flat[1] - col.1 as f32).powi(2) + (flat[2] - col.2 as f32).powi(2)).sqrt();
-                assert!(dist < 60.0, "{mat:?} {f:?} rendered as {flat:?}");
-                let sum = |c: [f32; 3]| c[0] + c[1] + c[2];
-                // The light comes from the top left: half way between it and the viewer is the mirror angle.
-                let (to, away) = (sum(at(Tilt::new(-22.0, -22.0))), sum(at(Tilt::new(22.0, 22.0))));
-                assert!(to > away * 1.4, "{mat:?} {f:?}: towards {to} away {away}");
+                let design = (f.color().0 as f32 + f.color().1 as f32 + f.color().2 as f32) / 3.0;
+                let mid = flat[flat.len() / 2];
+                assert!((mid - design).abs() < 55.0, "{mat:?} {f:?}: typical tile {mid}, design {design}");
+                let (dim, bright) = (flat[flat.len() / 20], flat[flat.len() * 19 / 20]);
+                assert!(bright > dim * 1.35, "{mat:?} {f:?}: tiles look alike, {dim}..{bright}");
+                let (to, away) = (at(Tilt::new(-20.0, -20.0)), at(Tilt::new(20.0, 20.0)));
+                let m = flat.len() / 2;
+                assert!(to[m] > away[m] * 1.4, "{mat:?} {f:?}: towards {} away {}", to[m], away[m]);
             }
         }
     }
@@ -929,7 +947,7 @@ mod tests {
         }
         let st = RenderSettings::default();
         let g = build_gbuffer(&d, 5.0, &st);
-        for (n, t) in [("flat", Tilt::default()), ("to", Tilt::new(-14.0, -14.0)), ("away", Tilt::new(14.0, 14.0))] {
+        for (n, t) in [("flat", Tilt::default()), ("to", Tilt::new(-6.0, -6.0)), ("away", Tilt::new(10.0, 10.0))] {
             shade(&g, d.grout, &st, t).save(dir.join(format!("special-{n}.png"))).unwrap();
         }
     }
