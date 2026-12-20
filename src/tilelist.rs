@@ -838,12 +838,14 @@ pub struct TileListState {
     pub highlighted: Option<GroupKey>,
     /// Merge similar colours (ΔE in Lab); 0 lists every exact colour.
     pub tolerance: f32,
+    /// Layout pages of the building guide at half size instead of actual size.
+    pub guide_half: bool,
     cache: Option<(u64, Arc<TileList>)>,
 }
 
 impl Default for TileListState {
     fn default() -> Self {
-        TileListState { open: false, by_shape: false, prepared: HashSet::new(), highlighted: None, tolerance: DEFAULT_TOLERANCE, cache: None }
+        TileListState { open: false, by_shape: false, prepared: HashSet::new(), highlighted: None, tolerance: DEFAULT_TOLERANCE, guide_half: false, cache: None }
     }
 }
 
@@ -977,6 +979,20 @@ impl MosaicApp {
                             }
                         }
                     }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Building guide (PDF)…", 190.0)
+                        .on_hover_text("An A4 document to lay the mosaic from: an overview with numbered pages, the tiles of each colour for every page, then the pages with every tile")
+                        .clicked()
+                    {
+                        self.export_guide();
+                    }
+                    let half = &mut self.tile_list.guide_half;
+                    ui.selectable_value(half, false, "Actual size").on_hover_text("1:1 – lay the tiles straight on the printed pages");
+                    ui.selectable_value(half, true, "Half size").on_hover_text("1:2 – about a quarter of the pages, to look at beside the board");
+                    let n = crate::guide::Plan::new(&self.doc, if *half { 2.0 } else { 1.0 }).pages();
+                    ui.label(RichText::new(format!("{n} layout page{}", if n == 1 { "" } else { "s" })).size(12.0).color(INK_MUTED));
                 });
                 let done = tl.groups.iter().filter(|g| self.tile_list.prepared.contains(&g.key)).count();
                 ui.horizontal(|ui| {

@@ -74,9 +74,9 @@ pub const RADIUS: u8 = 6;
 // DM Sans → Segoe UI (the Windows system UI font) → egui's sans; then symbol fonts.
 
 /// Marcellus Regular (the heading face).
-const MARCELLUS: &[u8] = include_bytes!("../assets/fonts/Marcellus/Marcellus-Regular.ttf");
+pub const MARCELLUS: &[u8] = include_bytes!("../assets/fonts/Marcellus/Marcellus-Regular.ttf");
 /// DM Sans, variable font (opsz 9–40, wght 100–1000); used at three fixed weights.
-const DM_SANS: &[u8] = include_bytes!("../assets/fonts/DMSans/DMSans[opsz,wght].ttf");
+pub const DM_SANS: &[u8] = include_bytes!("../assets/fonts/DMSans/DMSans[opsz,wght].ttf");
 
 /// Body weight (400) is egui's default proportional family.
 pub const BODY_WEIGHT: f32 = 400.0;

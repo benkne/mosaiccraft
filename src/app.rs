@@ -1803,6 +1803,10 @@ impl MosaicApp {
             self.export_svg(true);
         }
         ui.separator();
+        if item(ui, "Building guide (PDF)…", "").clicked() {
+            ui.close();
+            self.export_guide();
+        }
         if item(ui, "Tile list…", "L").clicked() {
             ui.close();
             self.set_stage(Stage::Tiles);
@@ -2225,6 +2229,7 @@ impl MosaicApp {
                 .open(&mut self.about_open)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
+                    ui.set_width(360.0);
                     ui.horizontal(|ui| {
                         paint_logo(ui);
                         ui.label(theme::heading_text("Mosaic", 22.0).color(INK));
@@ -2233,7 +2238,10 @@ impl MosaicApp {
                     });
                     ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(INK_MUTED));
                     ui.add_space(6.0);
-                    ui.label("A workbench for designing artistic mosaics: from a reference picture\nto rows of hand-laid tiles, a realistic preview in light and the list\nof pieces to buy, sort and cut.");
+                    ui.label("A workbench for designing artistic mosaics: from a reference picture to rows of hand-laid tiles, a realistic preview in light, the list of pieces to prepare and a printed building guide.");
+                    ui.add_space(6.0);
+                    ui.hyperlink_to("github.com/benkne/mosaiccraft", "https://github.com/benkne/mosaiccraft");
+                    ui.label(RichText::new("MIT License. Fonts Marcellus and DM Sans: SIL Open Font License 1.1.").size(12.0).color(INK_MUTED));
                 });
         }
         if self.shortcuts_open {

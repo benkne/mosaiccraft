@@ -34,6 +34,7 @@
 - **Your colours.** Take a palette from the picture, pick your own, or import your supplier's range from a JSON file.
 - **Realistic preview.** Glass, ceramic or stone, with grout depth, shadows and highlights. Tilt the board and watch the light move across it.
 - **Tile list for the workshop.** Every piece counted and grouped by colour and shape, with an estimate of the stock tiles to buy.
+- **Building guide (PDF).** A4 pages to print: an overview with numbered pages, the tiles of each colour for every page, and every tile at actual size with its colour letter.
 - **Export.** PNG, SVG, an outline "cartoon" for printing, and the tile list as CSV or a printable sheet.
 
 ## From picture to tiles

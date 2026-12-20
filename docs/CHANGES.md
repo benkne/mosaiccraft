@@ -55,6 +55,11 @@ The interface (screenshots: `screenshots/design.png`, `preview.png`, `tiles.png`
 - **Workflow**: a new mosaic opens on the Picture page; Design has Undo / Redo buttons; Preview shows the grout colour at the top (picker plus white, grey and anthracite); Picture has "Fit board to picture" (the board takes the picture's size, everything on it moves along).
 - **Tilt in Preview**: right-drag tilts the board while the light stays put; double right-click straightens it. The renderer is split into a geometry buffer built once and a fast lighting pass (`build_gbuffer`, `shade`); a quick 1100 px picture while dragging, the sharp one after release. A soft limit stops the whole tilted board flashing white at the mirror angle. Export stays flat.
 
+## 7. Building guide
+
+- **Building guide (PDF)** (`guide.rs`, `pdf.rs`): A4 only; overview with numbered pages, colours and tiles per page, then the layout pages at actual or half size. Vector drawing with the app's fonts embedded, written without a PDF library. Page numbers are clickable.
+- **About** window: the text wraps evenly; link to the project and license.
+
 ## Tests
 
 `cargo test --release`: 39 pass (new tests for picture processing, rendering colour fidelity and shadows, tile classification and colour merging).
