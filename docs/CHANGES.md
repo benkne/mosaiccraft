@@ -4,7 +4,7 @@ Screenshots: `screenshots/`.
 
 ## 1. UI design (`theme.rs`, `app.rs`, `panels.rs`, `canvas.rs`)
 
-The interface (screenshots: `screenshots/stage-1-picture.png` … `stage-4-tiles.png`).
+The interface (screenshots: `screenshots/design.png`, `preview.png`, `tiles.png`):
 
 - **Light theme** (`theme.rs`): warm off-white paper panels (`PAPER`, `PAPER_RAISED`, `PAPER_SUNK`), near-black ink text (`INK`, `INK_DIM`, `INK_MUTED`), soft grey lines, one deep teal accent (`ACCENT`, `ACCENT_SOFT`, `ACCENT_TINT`, `ACCENT_TEXT`) and terracotta (`TERRACOTTA`) for warnings and the unsaved dot. Marcellus for the wordmark and headings, DM Sans for everything else. The board lies on a light grey table (`TABLE`) with a soft shadow; rulers are light.
 - **Header**: logo mark and wordmark, menus (File, Edit, View, Help), the **workflow stage tabs** in the middle ("1 Picture › 2 Design › 3 Preview › 4 Tiles"), and on the right undo/redo, the document name with its save state (click to save) and a teal **Export** menu.
@@ -47,7 +47,7 @@ The interface (screenshots: `screenshots/stage-1-picture.png` … `stage-4-tiles
 
 - **Picture**: dragging the picture's corner resizes it again (the Hand tool's panning no longer takes the drag while the picture is being placed); a larger corner handle. "Hide tiles" on the Picture page shows the picture alone.
 - **New picture → palette**: importing a picture sets the palette to its 12 main colours and new tiles take the picture's colours, matched to them.
-- **Import / export colours** (`palette_io.rs`): JSON format `mosaiccraft-palette` v1 (see README); colour names and supplier codes show on the swatches.
+- **Import / export colours** (`palette_io.rs`): JSON format `mosaiccraft-palette` v1 (see `USER_GUIDE.md`); colour names and supplier codes show on the swatches.
 - **Reset tiles**: button in the Design inspector and Edit menu (one undo step).
 - **Defaults**: tile size 10 × 10 mm, fill "Follow the picture".
 - **Tile size is the largest piece**: the size sets the stock tile; pieces only vary downwards. Pieces on curves and cut pieces are nipped so each fits on one stock tile (`fit_in_tile`, `fits_tile` in `model.rs`). Opened files keep the pieces they were saved with.

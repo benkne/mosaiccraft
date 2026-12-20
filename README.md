@@ -1,119 +1,113 @@
-# MosaicCraft
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="MosaicCraft" width="440">
+  </picture>
+</p>
 
-A Windows desktop app for designing artistic mosaics, written in Rust (egui/eframe).
+<p align="center">
+  <strong>Design mosaics you can actually build.</strong><br>
+  Lay tiles by hand or let them follow a photo, preview the result in realistic light,<br>
+  and get a sorted list of every tile to prepare.
+</p>
 
-## How it is organised
+<p align="center">
+  <a href="https://github.com/benkne/mosaiccraft/releases/latest"><img src="https://img.shields.io/github/v/release/benkne/mosaiccraft?color=1f6f6b&label=release" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20x64-2d3e50" alt="Platform: Windows x64">
+  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20egui-b84f30" alt="Built with Rust and egui">
+</p>
 
-The work runs through four stages, chosen with the tabs in the middle of the header (screenshots in `docs/screenshots/stage-*.png`):
+<p align="center">
+  <a href="https://github.com/benkne/mosaiccraft/releases/latest/download/MosaicCraft-windows-x64.exe"><strong>Download for Windows</strong></a>
+  &nbsp;·&nbsp; <a href="docs/USER_GUIDE.md">User guide</a>
+  &nbsp;·&nbsp; <a href="docs/TILE_GENERATION.md">How it works</a>
+</p>
 
-1. **Picture** – import a reference picture, move and resize it on the board, mirror, rotate and enhance its colours.
-2. **Design** – lay the tiles. The tools sit in a floating dock at the bottom of the board: **Rows**, **Tiles**, **Guide lines**, **Areas**, **Fill**, **Echo rows**, **Select**, **Hand**, then the eraser, paint brush and eyedropper.
-3. **Preview** – the realistic view in light (V).
-4. **Tiles** – the tile list for buying, sorting and cutting the pieces (L).
+![The Design stage: a peacock mosaic laid along the edges of a reference picture](docs/screenshots/design.png)
 
-The **inspector** on the left follows the stage and, while designing, the active tool: the essentials first, the rest under a collapsed **More options**. Its **Colour** section holds the current colour with the eyedropper, how new tiles get their colour (One colour, Palette mix, Shades, From picture) and the palette as a grid of swatches (+ adds the current colour, right-click edits or removes a swatch, ⋯ opens palettes and palette tools). The **Board** section (size, grout, export resolution, what is shown, tile summary) sits at the foot of the Design inspector and opens from File › Board settings… or View › Board settings…. The header also holds the menus, undo/redo, the document name with its save state (click to save) and **Export**. Zoom sits in a small pill at the bottom right of the board (with the pointer position in cm), messages appear briefly at the top of the board. The board refits itself when the window changes size.
+## Highlights
 
-The look is light: warm paper panels, ink text, a deep teal accent and terracotta for warnings; the board lies on a light grey table with a soft shadow.
+- **Follow the picture.** Import a photo or drawing; MosaicCraft finds its edges, lays rows of tiles along them, fills the areas around and cuts pieces to close the gaps.
+- **Draw by hand.** Drag to lay a row along your stroke. Rows settle against their neighbours, and pieces are trimmed where rows meet.
+- **Real tile sizes.** Set the size of your stock tiles. Newly laid pieces are cut to fit within it.
+- **Your colours.** Take a palette from the picture, pick your own, or import your supplier's range from a JSON file.
+- **Realistic preview.** Glass, ceramic or stone, with grout depth, shadows and highlights. Tilt the board and watch the light move across it.
+- **Tile list for the workshop.** Every piece counted and grouped by colour and shape, with an estimate of the stock tiles to buy.
+- **Export.** PNG, SVG, an outline "cartoon" for printing, and the tile list as CSV or a printable sheet.
 
-## Features
+## From picture to tiles
 
-- **Freehand andamento**: drag to draw a row; tesserae are laid along the curve, cut square to its flow, with optional pointed start/end pieces (rows narrow towards a point, like strands of hair).
-- **Rows laid against their neighbours**: a row drawn alongside one that is already laid settles one gap away from it and keeps the edge facing it straight, so hand-drawn rows lie snug and even. Rows that cross others stay as drawn; hold Shift while drawing to switch this off for one row.
-- **Eraser and paint brush**: drag across tesserae to remove them (X) or give them the current colour (B); `[` and `]` change the brush size.
-- **Precision tessera placement**: the Tiles tool places single pieces; drag to set their direction (T switches between Rows and Tiles).
-- **Automatic trim**: where rows meet, pieces are nipped along straight cuts. Either the existing pieces make room for a new row, or the new row fits around them.
-- **Curve-based filling**: fill an area (or the whole board) with rows that follow its outline, run straight at any angle, or follow a guide line.
-- **Follow the picture (edges first)**: with a reference photo, the Fill tool finds the edges of the picture and lays rows along them first (thin dark lines get one row of narrower pieces along their middle). The areas around are then filled with rows that keep following the edges, or with straight rows. Finally, the gaps where rows meet are closed with pieces cut to fit: triangles, wedges and small polygons. Options: rows along each edge, detail (number of colours), border rows, background style, cut pieces. The button "Close the gaps on the board with cut pieces" (Fill › More options, or Edit › Close the gaps with cut pieces) also works on any existing design. Methods: Hausner 2001 (Simulating Decorative Mosaics), Elber & Wolberg 2003 (Rendering Traditional Mosaics), Di Blasi & Gallo 2005 (Artificial Mosaics), Battiato et al. 2007 (Digital Mosaic Frameworks – An Overview). Try it with `cargo test --release scenario_art -- --ignored --nocapture`; set MOSAIC_PHOTO (and MOSAIC_BOARD_W) to use your own photo.
-- **Row and tessera editing** (Select): select rows or single pieces; move, turn, resize, duplicate or delete them; recolour them with the current colour, a palette mix, shades or the picture's colours; drag a row's blue points to reshape it and its tesserae are laid again.
-- **Tile size** (default 10 × 10 mm): the size of your stock tiles and the largest piece the design uses. Pieces only vary downwards (smallest size, irregularity); rows on curves and cut pieces are nipped so every piece fits on one stock tile. Gap, smallest size and irregularity are under More options.
-- **Reset tiles**: one button in the Design inspector (and Edit menu) removes all tiles to start again; the picture, areas and guide lines stay, Ctrl+Z brings the tiles back.
-- **No overlapping pieces**: a row that crosses itself or curls tightly trims its later pieces against its earlier ones; reshaping, resizing or moving rows and tiles settles them against their neighbours.
-- **Custom colour palettes**: presets, add/edit/remove swatches, a palette made from the picture, and colour sources for new tiles (one colour, palette mix, shades, from picture).
-- **Guide lines, areas and mirroring**: guide lines to plan the flow of rows, areas (rectangle, ellipse, polygon, freehand) to fill and trim against, plus left↔right and top↕bottom mirroring (More options of the drawing tools, or the Edit menu).
-- **Reference image overlay**: import a PNG or JPEG and adjust its opacity, size and position (drag it; drag its corner to resize). "Hide tiles" on the Picture page shows the picture without the tiles; "Fit board to picture" makes the board exactly the picture's size. A new mosaic starts on the Picture page. A newly imported picture sets the palette to its 12 main colours and new tiles take the picture's colours, matched to them. "Follow the picture" is the default fill.
-- **Import colours (JSON)**: File › Import colours, or the palette menu, loads the colours of your tiles; Export saves the palette in the same format:
+The work runs through four stages: **Picture → Design → Preview → Tiles**.
 
-  ```json
-  {
-    "format": "mosaiccraft-palette",
-    "version": 1,
-    "name": "My glass tiles",
-    "colors": [
-      { "hex": "#3d6b55", "name": "Jade", "code": "G-112" },
-      { "rgb": [200, 120, 40], "name": "Amber" },
-      "#f4efe6"
-    ]
-  }
-  ```
+### Preview the mosaic in light
 
-  Each colour is a hex string or an object with `hex` or `rgb` and optional `name` and `code` (shown when you hover a swatch). A plain array of colours works too.
-- **Echo rows**: add rows that follow a picked row's curve, on either or both sides.
-- **Reference picture adjustments** (Picture stage): mirror ↔ / ↕, rotate in 90° steps (keeps the centre, swaps the proportions), and colour enhancement: Auto (levels + a little saturation), brightness, contrast, saturation, vibrance, warmth, tint, gamma and sharpen. Photo colours, the eyedropper and "Follow the picture" all use the adjusted picture.
-- **Realistic view** (Preview stage, V): the mosaic rendered with material (glass smalti, glazed ceramic, matte stone, vitreous glass), bevelled tile edges, slight unevenness, specular glints, grout depth with cast shadows, and light from a set angle (presets: Window, Overhead, Raking, Gallery, or drag the light dial). Renders in the background; "Realistic picture (PNG)…" in the Export menu.
-  Right-drag the board to tilt it in your hands (up to 55° each way, double right-click or "Straighten" lays it flat): it is drawn in perspective while the light stays fixed in the room, so highlights, glints and shadows move as you turn it.
-- **Tile list** (Tiles stage, L): every piece grouped by colour and shape – full tiles, cut rectangles, angled cuts, wedges, corner cuts, triangles, pointed tips, polygons, small pieces – with counts, median size, stock size and how many stock tiles to buy per colour. Similar colours are merged (adjustable ΔE tolerance). Tick groups off as prepared, click a group to select its pieces on the board, copy as a table, export CSV or a printable SVG sheet.
-- Undo/redo, rulers in cm, zoom/pan, `.mosaic` files (JSON), automatic session restore, export to PNG (at a chosen DPI), SVG, and an SVG outline "cartoon" for printing.
+Choose the material, grout colour and light direction, then right-drag to turn the board in your hands.
 
-## Documentation
+![The Preview stage: the mosaic rendered as glass smalti and tilted](docs/screenshots/preview.png)
 
-- `docs/TILE_GENERATION.md` – how tiles are generated: laying rows, trimming, fills and the edges-first "Follow the picture" pipeline.
-- `docs/CHANGES.md` – change notes (screenshots in `docs/screenshots`).
+### Know what to cut and buy
 
-## Fonts / Third-party licenses
+Tiles are grouped into full tiles, cut rectangles, wedges, triangles and other shapes. Tick groups off as you prepare them, or click one to find its pieces on the board.
 
-The app bundles two fonts, taken unmodified from Google Fonts' official repository
-(<https://github.com/google/fonts>) and compiled into the program:
+![The Tiles stage: pieces grouped by colour and shape](docs/screenshots/tiles.png)
 
-| Font | Author | License | Files |
-| --- | --- | --- | --- |
-| Marcellus (Regular) | Brian J. Bonislawsky (Astigmatic) | SIL Open Font License 1.1 | `assets/fonts/Marcellus/` – [OFL.txt](assets/fonts/Marcellus/OFL.txt) |
-| DM Sans (variable, used at 400 / 500 / 600) | Colophon Foundry / Google (The DM Sans Project Authors) | SIL Open Font License 1.1 | `assets/fonts/DMSans/` – [OFL.txt](assets/fonts/DMSans/OFL.txt) |
+## Getting started
 
-The project's own license (MIT, see `Cargo.toml`) covers the source code only. It does **not** apply to the
-font files: they stay under the SIL OFL 1.1 and its terms. "Marcellus" is a Reserved Font Name, so a modified
-version of that font may not use the name.
+1. Download [**MosaicCraft-windows-x64.exe**](https://github.com/benkne/mosaiccraft/releases/latest/download/MosaicCraft-windows-x64.exe) from the [latest release](https://github.com/benkne/mosaiccraft/releases/latest). It is a single file; there is nothing to install.
+2. Start it and import a picture on the **Picture** page.
+3. Go to **Design**, choose **Fill** and click the board.
 
-Headings (wordmark, panel titles, section headers, dialog titles) use Marcellus; all other text uses DM Sans.
-Both are defined once as theme tokens in `src/theme.rs` (`heading_font`, `heading_text`, `medium`, `semibold`;
-DM Sans Regular is the default proportional font). Fallbacks: Marcellus → Georgia → Times New Roman, DM Sans →
-Segoe UI, then egui's built-in fonts. `index.html` uses the same fonts through `--font-heading` / `--font-body`.
+The program is not code-signed, so Windows SmartScreen may warn you the first time. You can compare the file with the SHA-256 checksum published in the release, or build it yourself.
 
-The files are TrueType (`.ttf`) rather than WOFF2 because the app's text renderer (egui) reads only TrueType/OpenType.
+Work is saved automatically on your computer between sessions, and designs are saved as `.mosaic` files.
 
-## Build and run (Windows)
-
-Requires the Rust toolchain (MSVC) from <https://rustup.rs>.
-
-```
-cargo build --release
-target\release\mosaiccraft.exe
-```
-
-`target\release\mosaiccraft.exe --sample` opens the sample mosaic; passing a `.mosaic` file path opens that file.
-
-Run the engine tests with `cargo test`. `cargo test --release scenario -- --ignored --nocapture` draws hand-traced scenarios (hair strands, curls, an eye, a big board) and saves pictures of the results to the folder in `MOSAIC_SHOTS` (default: a `mosaic-scenarios` folder in the temp folder). `tools\ui-smoke-test.ps1 <exe> <folder>` drives the app with the mouse and saves screenshots.
-
-## Shortcuts
+### Most used shortcuts
 
 | Keys | Action |
 | --- | --- |
-| R (or D) / T | Rows / Tiles (T again: back to Rows) |
-| G / A / F | Guide lines / Areas / Fill |
-| E / S / H | Echo rows / Select / Hand |
-| V | Design ↔ Preview (realistic view) |
-| L | Tiles stage (tile list) and back |
-| I (or Alt+click) | Eyedropper |
-| P | Show / hide the reference picture |
-| X / B | Eraser / paint brush (Esc to stop), `[` `]` brush size |
-| , / . | Smaller / larger tiles for new rows |
-| Shift while drawing | Draw a row exactly where you drag |
-| Space + drag, middle mouse | Pan |
-| Mouse wheel, + / − | Zoom |
-| Ctrl+0 | Fit to window |
-| Ctrl+Z / Ctrl+Y | Undo / redo |
-| Ctrl+S / Ctrl+O / Ctrl+N | Save / open / new |
-| Ctrl+E | Export picture (PNG) |
-| Ctrl+D, Del, Ctrl+A | Duplicate, delete, select all |
-| Arrows (Shift = 1 cm) | Nudge the selection |
-| Enter / double-click | Close a polygon area |
-| Esc | Cancel, put the brush away, deselect |
+| `R` / `T` / `F` / `S` | Rows / Tiles / Fill / Select |
+| `V` / `L` | Preview / tile list |
+| `X` / `B` | Eraser / paint brush |
+| `Space` + drag, mouse wheel | Pan, zoom |
+| `Ctrl`+`Z` / `Ctrl`+`Y` | Undo / redo |
+
+All shortcuts and features are in the [user guide](docs/USER_GUIDE.md).
+
+## Build from source
+
+You need Windows and the [Rust toolchain](https://rustup.rs) (MSVC).
+
+```sh
+git clone https://github.com/benkne/mosaiccraft.git
+cd mosaiccraft
+cargo run --release
+```
+
+Add `-- --sample` to open the sample mosaic, and run the tests with `cargo test --release`.
+
+<details>
+<summary>More for developers</summary>
+
+- `cargo test --release scenario -- --ignored --nocapture` draws test scenarios and saves pictures to the folder in `MOSAIC_SHOTS` (default: `mosaic-scenarios` in the temp folder).
+- `tools\ui-smoke-test.ps1 <exe> <folder>` drives the app with the mouse and saves screenshots.
+- Fonts and colours are defined once, in `src/theme.rs`.
+- Pushing a tag such as `v0.1.0` builds and publishes a release (`.github/workflows/release.yml`).
+
+</details>
+
+## Documentation
+
+- [User guide](docs/USER_GUIDE.md): all features, the colour file format and shortcuts
+- [Tile generation](docs/TILE_GENERATION.md): how rows are laid, trimmed and filled, and the research behind it
+- [Change notes](docs/CHANGES.md)
+
+## Fonts / Third-party licenses
+
+MosaicCraft's own source code is declared as MIT in `Cargo.toml`. That license does **not** apply to the bundled fonts, which stay under the SIL Open Font License 1.1:
+
+| Font | Author | License |
+| --- | --- | --- |
+| Marcellus | Brian J. Bonislawsky (Astigmatic) | [SIL OFL 1.1](assets/fonts/Marcellus/OFL.txt) |
+| DM Sans | Colophon Foundry / Google (The DM Sans Project Authors) | [SIL OFL 1.1](assets/fonts/DMSans/OFL.txt) |
+
+Both are unmodified files from the official [Google Fonts repository](https://github.com/google/fonts). "Marcellus" is a Reserved Font Name: a modified version of the font may not use it.
