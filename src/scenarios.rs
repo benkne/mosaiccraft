@@ -525,3 +525,106 @@ mod overlap_tests {
         }
     }
 }
+
+/// How even a drawn row is: hand tremor must not show in the tiles.
+#[cfg(test)]
+mod stroke_tests {
+    use super::{draw_ext, save};
+    use crate::geom::*;
+    use crate::model::*;
+
+    /// A stroke as the mouse gives it: whole pixels, with a slow wobble of `px` pixels.
+    fn shaky(line: &dyn Fn(f32) -> V2, len: f32, zoom: f32, px: f32, seed: f32) -> Vec<V2> {
+        let n = (len * zoom / 5.0) as usize;
+        (0..=n)
+            .map(|i| {
+                let s = i as f32 * 5.0; // pixels along the stroke
+                let w = |a: f32, b: f32| ((s / a + seed).sin() * 0.6 + (s / b + seed * 2.3).sin() * 0.4) * px;
+                let q = line(i as f32 / n as f32) * zoom + v2(w(11.0, 23.0) * 0.3, w(9.0, 17.0));
+                v2(q.x.round(), q.y.round()) * (1.0 / zoom)
+            })
+            .collect()
+    }
+
+    /// (largest turn between neighbouring tiles in degrees, largest distance from the line in mm).
+    fn crooked(ctrl: &[V2], line: &[V2]) -> (f32, f32) {
+        let t = lay_along(&catmull_rom(ctrl, 8), false, &RowParams::default(), &mut Rng::new(7));
+        let c: Vec<V2> = t.iter().map(|t| centroid(&t.poly)).collect();
+        let turn = c.windows(3).map(|w| (w[1] - w[0]).norm().cross((w[2] - w[1]).norm()).asin().to_degrees().abs()).fold(0.0, f32::max);
+        let off = c.iter().map(|p| dist_point_polyline(*p, line, false)).fold(0.0, f32::max);
+        (turn, off)
+    }
+
+    /// A board already covered with straight rows.
+    fn covered() -> Document {
+        let mut d = Document { width_mm: 420.0, height_mm: 300.0, ..Default::default() };
+        let p = RowParams::default();
+        for i in 0..26 {
+            let y = 6.0 + i as f32 * p.spacing();
+            d.add_row(RowKind::Polyline, vec![v2(0.0, y), v2(420.0, y)], false, p.clone(), None, &ColorSource::default());
+        }
+        d
+    }
+
+    /// The control points of a drawn row as the Rows tool makes them.
+    fn drawn(d: &Document, raw: &[V2], zoom: f32) -> Vec<V2> {
+        let p = RowParams::default();
+        let c = stroke_ctrl(raw, zoom);
+        d.hug_stroke(&c, &p).map(|h| h.0).unwrap_or(c)
+    }
+
+    #[test]
+    fn straight_strokes_stay_straight_on_tiles() {
+        let (full, empty) = (covered(), Document::default());
+        for zoom in [1.0, 2.0, 4.0] {
+            for rise in [0.0, 10.0, 40.0, 120.0, 180.0] {
+                let l = |t: f32| v2(20.0 + 380.0 * t, 52.0 + rise * t);
+                let raw = shaky(&l, 385.0, zoom, 1.5, 1.0);
+                for d in [&empty, &full] {
+                    let (turn, off) = crooked(&drawn(d, &raw, zoom), &[l(0.0), l(1.0)]);
+                    assert!(turn < 0.5 && off < 1.6, "zoom {zoom} rise {rise}: turn {turn} off {off}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn curves_on_tiles_follow_the_stroke() {
+        let full = covered();
+        for zoom in [1.0, 2.0, 4.0] {
+            for r in [25.0, 60.0, 130.0, 1000.0] {
+                let sweep = (300.0f32 / r).min(4.5);
+                let l = |t: f32| v2(200.0, 150.0) + (v2(r, 0.0).rotate(sweep * (t - 0.5)) - v2(r.max(130.0) - 130.0, 0.0));
+                let raw = shaky(&l, r * sweep, zoom, 1.0, 1.0);
+                let line: Vec<V2> = (0..=200).map(|i| l(i as f32 / 200.0)).collect();
+                let path = catmull_rom(&drawn(&full, &raw, zoom), 8);
+                let off = line.iter().map(|p| dist_point_polyline(*p, &path, false)).fold(0.0, f32::max);
+                assert!(off < 2.0, "zoom {zoom} radius {r}: off {off}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_drawn_beside_another_still_lies_against_it() {
+        let mut d = Document { width_mm: 420.0, height_mm: 300.0, ..Default::default() };
+        let p = RowParams::default();
+        d.add_row(RowKind::Polyline, vec![v2(0.0, 100.0), v2(420.0, 100.0)], false, p.clone(), None, &ColorSource::default());
+        let l = |t: f32| v2(20.0 + 380.0 * t, 114.0);
+        let c = drawn(&d, &shaky(&l, 380.0, 2.0, 1.5, 1.0), 2.0);
+        let (turn, off) = crooked(&c, &[v2(0.0, 100.0 + p.spacing()), v2(420.0, 100.0 + p.spacing())]);
+        assert!(turn < 2.0 && off < 0.7, "turn {turn} off {off}");
+    }
+
+    /// Picture of straight strokes and a curve laid over a covered board.
+    #[test]
+    #[ignore]
+    fn scenario_on_tiles() {
+        let mut d = covered();
+        let p = RowParams::default();
+        for (k, rise) in [5.0f32, 45.0, 150.0].into_iter().enumerate() {
+            let l = move |t: f32| v2(20.0 + 380.0 * t, 25.0 + 45.0 * k as f32 + rise * t);
+            draw_ext(&mut d, &shaky(&l, 385.0, 2.0, 1.5, 1.0), 2.0, &p, true, true, Rgb(200, 60, 40));
+        }
+        save(&d, "on-tiles", 3.0);
+    }
+}

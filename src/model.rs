@@ -1084,6 +1084,12 @@ pub fn hug_path(path: &[V2], p: &RowParams, lines: &[RowLine], grid: &TileGrid) 
     if n < 4 {
         return none;
     }
+    // Drawn over a tiled area rather than beside a row: the rows underneath must not pull the
+    // new one about, it goes where it was drawn.
+    let covered = pts.iter().filter(|q| grid.inside(**q)).count();
+    if covered as f32 > n as f32 * 0.4 {
+        return none;
+    }
     // Normals from a smoothed copy so hand tremor does not swing them.
     let tans = tangents(&smooth(&pts, 4, false), false);
     let norms: Vec<V2> = tans.iter().map(|t| t.perp()).collect();
@@ -1139,9 +1145,17 @@ pub fn hug_path(path: &[V2], p: &RowParams, lines: &[RowLine], grid: &TileGrid) 
     // Which side of each neighbour the new row is on, by majority, so a stretch drawn
     // on top of the neighbour still moves out the right way.
     let mut votes = vec![0.0f32; lines.len()];
+    // A row that the stroke runs across, from one side to the other, is not followed either.
+    let mut beyond = vec![[false; 2]; lines.len()];
     for &(_, li, _, lat) in &near {
         votes[li] += lat.clamp(-3.0, 3.0);
+        if lat > lines[li].half_left {
+            beyond[li][0] = true;
+        } else if lat < -lines[li].half_right {
+            beyond[li][1] = true;
+        }
     }
+    near.retain(|&(_, li, _, _)| beyond[li] != [true; 2]);
     // Signed distance to the neighbour's facing edge on each side (negative: overlapping it).
     let mut dist: [Vec<Option<f32>>; 2] = [vec![None; n], vec![None; n]];
     for &(i, li, k, lat) in &near {
@@ -1352,6 +1366,14 @@ pub fn stroke_ctrl(raw: &[V2], zoom: f32) -> Vec<V2> {
     let spacing = (mm_per_px * 2.0).clamp(0.2, 1.0);
     let eps = (mm_per_px * 1.5).clamp(0.2, 1.5);
     let pts = smooth(&resample(raw, spacing), 6, false);
+    // A stroke that leaves the straight line between its ends by no more than a hand's tremor
+    // is meant to be straight. Short strokes are judged more strictly, so small curls stay.
+    if let (Some(&a), Some(&b)) = (pts.first(), pts.last()) {
+        let tremor = (mm_per_px * 3.5).min(3.0).min(a.dist(b) * 0.02);
+        if pts.iter().all(|q| dist_point_segment(*q, a, b) <= tremor) {
+            return vec![a, a.lerp(b, 0.5), b];
+        }
+    }
     let mut ctrl = simplify(&pts, eps);
     if ctrl.len() == 2 && pts.len() > 8 {
         ctrl.insert(1, pts[pts.len() / 2]);
