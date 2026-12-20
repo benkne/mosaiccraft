@@ -1318,6 +1318,36 @@ pub fn hug_path(path: &[V2], p: &RowParams, lines: &[RowLine], grid: &TileGrid) 
 }
 
 impl Document {
+    /// Give one tile a colour of its own. Returns false when there is no such tile.
+    pub fn set_tile_color(&mut self, row: u64, tile: usize, c: Rgb) -> bool {
+        let Some(i) = self.row_index(row) else { return false };
+        let r = &mut self.rows[i];
+        let Some(slot) = r.tesserae.get(tile).map(|t| t.slot) else { return false };
+        if r.colors.len() <= slot {
+            let b = r.base_color;
+            r.colors.resize(slot + 1, b);
+        }
+        r.colors[slot] = c;
+        // A hand-picked colour must survive the row being laid again.
+        r.photo_snap = None;
+        true
+    }
+
+    /// Remove one tile (and its row when it was the last). Returns false when there is no such tile.
+    pub fn remove_tile(&mut self, row: u64, tile: usize) -> bool {
+        let Some(i) = self.row_index(row) else { return false };
+        let r = &mut self.rows[i];
+        if tile >= r.tesserae.len() {
+            return false;
+        }
+        r.tesserae.remove(tile);
+        r.baked = true;
+        if r.tesserae.is_empty() {
+            self.rows.remove(i);
+        }
+        true
+    }
+
     /// Outlines of the tesserae near an area, for hugging and trimming.
     pub fn tile_grid_near(&self, area: Bounds, margin: f32) -> TileGrid {
         let grown = Bounds { min: area.min - v2(margin, margin), max: area.max + v2(margin, margin) };
@@ -2162,6 +2192,24 @@ mod tests {
             for q in mid {
                 assert!((q.y - 100.0 - (p.width + p.gap)).abs() < 0.35, "drawn {drawn}: y {}", q.y);
             }
+        }
+    }
+
+    #[test]
+    fn one_tile_is_recoloured_or_removed() {
+        let mut d = Document::default();
+        let id = d.add_row(RowKind::Stroke, vec![v2(0.0, 100.0), v2(100.0, 100.0)], false, RowParams::default(), None, &src());
+        let before: Vec<Rgb> = d.rows[0].tesserae.iter().map(|t| d.rows[0].color_of(t)).collect();
+        assert!(d.set_tile_color(id, 2, Rgb(1, 2, 3)));
+        for (k, t) in d.rows[0].tesserae.iter().enumerate() {
+            assert_eq!(d.rows[0].color_of(t), if k == 2 { Rgb(1, 2, 3) } else { before[k] });
+        }
+        assert!(d.remove_tile(id, 2));
+        assert_eq!(d.rows[0].tesserae.len(), before.len() - 1);
+        assert!(d.rows[0].tesserae.iter().all(|t| d.rows[0].color_of(t) != Rgb(1, 2, 3)));
+        assert!(!d.remove_tile(id, 999) && !d.set_tile_color(id, 999, Rgb(0, 0, 0)));
+        while !d.rows.is_empty() {
+            assert!(d.remove_tile(id, 0));
         }
     }
 

@@ -18,7 +18,8 @@ The look is light: warm paper panels, ink text, a deep teal accent and terracott
 ## Features in detail
 
 - **Freehand andamento**: drag to draw a row; tesserae are laid along the curve, cut square to its flow, with optional pointed start/end pieces (rows narrow towards a point, like strands of hair).
-- **Rows laid against their neighbours**: a row drawn alongside one that is already laid settles one gap away from it and keeps the edge facing it straight, so hand-drawn rows lie snug and even. Rows that cross others stay as drawn; hold Shift while drawing to switch this off for one row.
+- **Right-click a tile** to change its colour (palette or "Other colour…") or delete it. Not in the Preview, where the right button tilts the board.
+- **Rows laid against their neighbours**: a row drawn alongside one that is already laid settles one gap away from it and keeps the edge facing it straight, so hand-drawn rows lie snug and even. Rows that cross others, or are drawn over tiles already laid, stay as drawn; hold Shift while drawing to switch this off for one row.
 - **Eraser and paint brush**: drag across tesserae to remove them (X) or give them the current colour (B); `[` and `]` change the brush size.
 - **Precision tessera placement**: the Tiles tool places single pieces; drag to set their direction (T switches between Rows and Tiles).
 - **Automatic trim**: where rows meet, pieces are nipped along straight cuts. Either the existing pieces make room for a new row, or the new row fits around them.

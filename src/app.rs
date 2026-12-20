@@ -163,6 +163,15 @@ impl Selection {
     }
 }
 
+/// The tile whose right-click menu is open.
+#[derive(Clone, Copy, Debug)]
+pub struct TileMenu {
+    pub row: u64,
+    pub tile: usize,
+    /// Length of the undo list after this menu's first change: all its colour changes are one step.
+    pub undo_mark: Option<usize>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DragKind {
     Draw,
@@ -197,6 +206,9 @@ pub struct MosaicApp {
     /// New rows settle one gap away from the rows beside them (Shift while drawing: off).
     pub hug: bool,
     pub draw_over: bool,
+    pub tile_menu: Option<TileMenu>,
+    /// Show the colour mixer in the tile menu.
+    pub tile_menu_mix: bool,
     pub fill_replace: bool,
     pub color_mode: ColorMode,
     pub current_color: Rgb,
@@ -311,6 +323,8 @@ impl MosaicApp {
             keep_inside_shape: true,
             hug: true,
             draw_over: true,
+            tile_menu: None,
+            tile_menu_mix: false,
             fill_replace: false,
             color_mode: ColorMode::Manual,
             current_color: Rgb::hex("#3d6b55"),
@@ -2274,6 +2288,7 @@ impl MosaicApp {
                             ("Ctrl+E", "Export picture (PNG)"),
                             ("Ctrl+D", "Duplicate selection"),
                             ("Ctrl+A", "Select all rows"),
+                            ("Right-click", "Recolour or delete a tile"),
                             ("Del", "Delete selection"),
                             ("Arrows (Shift = 1 cm)", "Nudge selection by 1 mm"),
                             ("Shift + click", "Add to selection"),

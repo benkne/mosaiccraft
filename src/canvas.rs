@@ -69,13 +69,16 @@ impl MosaicApp {
         }
         let view = self.view();
         self.hover_doc = resp.hover_pos().map(|p| view.to_doc(p));
-        if !panning {
+        self.open_tile_menu(&resp, view);
+        // While the menu is open a click on the board only closes it.
+        if !panning && self.tile_menu.is_none() {
             self.tool_input(ui, &resp, view);
         }
         let view = self.view();
 
         let painter = ui.painter_at(rect);
         self.paint(&painter, view, rect, ui);
+        self.tile_menu_ui(&painter, &resp, view);
         if self.show_rulers {
             self.paint_rulers(ui.painter(), full, rect, view);
         }
@@ -113,6 +116,103 @@ impl MosaicApp {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Right-click menu of a tile
+
+    fn open_tile_menu(&mut self, resp: &egui::Response, view: View) {
+        if resp.drag_started() {
+            self.tile_menu = None;
+        }
+        if !resp.secondary_clicked() {
+            return;
+        }
+        // In the preview the right button tilts the board.
+        let hidden = self.hide_tiles && self.stage == Stage::Picture;
+        let usable = self.view_mode != ViewMode::Realistic && !hidden && !self.adjust_ref && self.drag.is_none();
+        self.tile_menu = resp
+            .interact_pointer_pos()
+            .filter(|_| usable)
+            .and_then(|q| self.hit_tile(view.to_doc(q), 2.0 / view.zoom))
+            .map(|(ri, ti)| TileMenu { row: self.doc.rows[ri].id, tile: ti, undo_mark: None });
+    }
+
+    fn tile_menu_ui(&mut self, painter: &egui::Painter, resp: &egui::Response, view: View) {
+        let Some(menu) = self.tile_menu else { return };
+        let found = self.doc.row_index(menu.row).and_then(|i| {
+            let r = &self.doc.rows[i];
+            r.tesserae.get(menu.tile).map(|t| (r.color_of(t), t.poly.clone()))
+        });
+        let Some((color, poly)) = found else {
+            self.tile_menu = None;
+            return;
+        };
+        let pts: Vec<Pos2> = poly.iter().map(|p| view.to_screen(*p)).collect();
+        painter.add(EShape::closed_line(pts.clone(), Stroke::new(5.0, HALO)));
+        painter.add(EShape::closed_line(pts, Stroke::new(2.5, SELECT)));
+
+        let palette = self.doc.palette.colors.clone();
+        let mut pick: Option<Rgb> = None;
+        let mut delete = false;
+        let shown = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            const CELL: f32 = 26.0;
+            const ACROSS: usize = 8;
+            ui.set_width(CELL * ACROSS as f32);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(egui::RichText::new("Tile colour").size(12.0).color(INK_MUTED));
+            egui::ScrollArea::vertical().max_height(CELL * 5.0).show(ui, |ui| {
+                let lines = palette.len().div_ceil(ACROSS);
+                let (area, _) = ui.allocate_exact_size(egui::vec2(CELL * ACROSS as f32, CELL * lines as f32), Sense::hover());
+                for (i, c) in palette.iter().enumerate() {
+                    let at = area.min + egui::vec2((i % ACROSS) as f32, (i / ACROSS) as f32) * CELL;
+                    let r = Rect::from_min_size(at, egui::vec2(CELL, CELL));
+                    let sw = ui.interact(r, ui.scope_id().with(("tile-colour", i)), Sense::click());
+                    let inner = r.shrink(if sw.hovered() { 1.5 } else { 2.5 });
+                    ui.painter().rect_filled(inner, 5.0, c32(*c));
+                    let edge = if *c == color { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, Color32::from_black_alpha(50)) };
+                    ui.painter().rect_stroke(inner, 5.0, edge, egui::StrokeKind::Outside);
+                    let tip = self.doc.palette.label(*c).map(|l| format!("{l}\n{}", c.to_hex())).unwrap_or_else(|| c.to_hex());
+                    if sw.on_hover_text(tip).clicked() {
+                        pick = Some(*c);
+                        ui.close();
+                    }
+                }
+            });
+            let wide = egui::vec2(ui.available_width(), 28.0);
+            if ui.add(egui::Button::selectable(self.tile_menu_mix, "Other colour…").min_size(wide)).clicked() {
+                self.tile_menu_mix = !self.tile_menu_mix;
+            }
+            if self.tile_menu_mix {
+                let mut col = c32(color);
+                if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
+                    pick = Some(Rgb(col.r(), col.g(), col.b()));
+                }
+            }
+            ui.separator();
+            if ui.add(egui::Button::new(egui::RichText::new("Delete tile").color(TERRACOTTA)).min_size(wide)).clicked() {
+                delete = true;
+                ui.close();
+            }
+        });
+        if let Some(c) = pick.filter(|c| *c != color) {
+            if menu.undo_mark != Some(self.undo.len()) {
+                self.push_undo();
+                if let Some(m) = &mut self.tile_menu {
+                    m.undo_mark = Some(self.undo.len());
+                }
+            }
+            self.doc.set_tile_color(menu.row, menu.tile, c);
+        }
+        if delete {
+            self.push_undo();
+            self.doc.remove_tile(menu.row, menu.tile);
+            // Tile numbers in the row have shifted.
+            self.selection = Selection::default();
+        }
+        if delete || shown.is_none_or(|s| s.response.should_close()) {
+            self.tile_menu = None;
+        }
+    }
+
     /// Zoom and pan. Returns true while the board is being panned.
     fn view_input(&mut self, ui: &egui::Ui, resp: &egui::Response) -> bool {
         if resp.hovered() {
@@ -130,7 +230,7 @@ impl MosaicApp {
         }
         let space = ui.input(|i| i.key_down(Key::Space)) && !ui.ctx().egui_wants_keyboard_input();
         let pan_drag = resp.dragged_by(PointerButton::Middle)
-            || (resp.dragged_by(PointerButton::Primary) && (space || (self.active_tool() == Tool::Hand && !self.adjust_ref)) && matches!(self.drag, None | Some(DragKind::Pan)));
+            || (resp.dragged_by(PointerButton::Primary) && (space || (self.active_tool() == Tool::Hand && self.brush.is_none() && !self.adjust_ref)) && matches!(self.drag, None | Some(DragKind::Pan)));
         if pan_drag {
             self.pan += resp.drag_delta();
             if resp.dragged_by(PointerButton::Primary) {
