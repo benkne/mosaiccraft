@@ -1233,3 +1233,133 @@ impl MosaicApp {
         painter.line_segment([left.right_top(), left.right_bottom()], Stroke::new(1.0, LINE_STRONG));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers};
+
+    /// The board drawn off-screen, with a pointer to click on it.
+    struct Bench {
+        ctx: egui::Context,
+        app: MosaicApp,
+        time: f64,
+        texts: Vec<(String, Rect)>,
+    }
+
+    impl Bench {
+        fn new() -> Bench {
+            let ctx = egui::Context::default();
+            let mut app = MosaicApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+            app.load_sample();
+            app.undo.clear();
+            app.stage = Stage::Design;
+            app.view_mode = ViewMode::Design;
+            app.need_fit = true;
+            let mut b = Bench { ctx, app, time: 0.0, texts: Vec::new() };
+            for _ in 0..3 {
+                b.frame(vec![]);
+            }
+            b
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 900.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            let out = self.ctx.run_ui(input, |ui| app.canvas(ui));
+            self.texts.clear();
+            for s in &out.shapes {
+                if let EShape::Text(t) = &s.shape {
+                    self.texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+                }
+            }
+        }
+
+        fn click(&mut self, pos: Pos2, button: PointerButton) {
+            let press = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]);
+            self.frame(vec![]);
+            self.frame(vec![]);
+        }
+
+        fn text(&self, what: &str) -> Option<Rect> {
+            self.texts.iter().find(|t| t.0 == what).map(|t| t.1)
+        }
+
+        fn click_text(&mut self, what: &str) {
+            let r = self.text(what).unwrap_or_else(|| panic!("no {what:?} in {:?}", self.texts));
+            self.click(r.center(), PointerButton::Primary);
+        }
+
+        /// Right-click the middle tile of a row.
+        fn menu_on(&mut self, row: usize) {
+            let r = &self.app.doc.rows[row];
+            let c = centroid(&r.tesserae[r.tesserae.len() / 2].poly);
+            let p = self.app.view().to_screen(c);
+            self.click(p, PointerButton::Secondary);
+        }
+
+        fn colours(&self, row: usize) -> Vec<Rgb> {
+            let r = &self.app.doc.rows[row];
+            r.tesserae.iter().map(|t| r.color_of(t)).collect()
+        }
+    }
+
+    #[test]
+    fn the_tile_menu_acts_on_the_whole_selection() {
+        let mut b = Bench::new();
+        let (id, n) = (b.app.doc.rows[0].id, b.app.doc.rows[0].tesserae.len());
+        assert!(n > 2);
+        let (before, other) = (b.colours(0), b.colours(1));
+        b.app.selection.rows = vec![id];
+        b.menu_on(0);
+        assert!(b.text(&format!("Colour of {n} selected tiles")).is_some(), "{:?}", b.texts);
+        if !b.app.tile_menu_mix {
+            b.click_text("Other colour…");
+        }
+        // Two clicks in the colour field, which lies above the buttons that follow it.
+        let below = b.text(&format!("Delete {n} tiles")).expect("menu still open");
+        let mut seen = Vec::new();
+        for dx in [20.0, 60.0] {
+            b.click(Pos2::new(below.left() + dx, below.top() - 100.0), PointerButton::Primary);
+            let now = b.colours(0);
+            assert!(now.iter().all(|c| *c == now[0]), "one colour for all: {now:?}");
+            assert_ne!(now, before);
+            seen.push(now[0]);
+        }
+        assert_ne!(seen[0], seen[1]);
+        assert_eq!(b.colours(1), other, "rows that are not selected stay as they are");
+        assert_eq!(b.app.undo.len(), 1, "one undo step for the whole menu");
+        b.app.do_undo();
+        assert_eq!(b.colours(0), before);
+    }
+
+    #[test]
+    fn the_tile_menu_on_an_unselected_tile_changes_only_that_tile() {
+        let mut b = Bench::new();
+        b.app.selection.rows = vec![b.app.doc.rows[1].id];
+        let before = b.app.doc.tessera_count();
+        b.menu_on(0);
+        b.click_text("Gold");
+        let gold = Finish::Gold.color();
+        assert_eq!(b.colours(0).iter().filter(|c| **c == gold).count(), 1);
+        assert!(!b.colours(1).contains(&gold));
+        b.menu_on(0);
+        b.click_text("Delete tile");
+        assert_eq!(b.app.doc.tessera_count(), before - 1);
+        // Delete a whole selected row.
+        let n = b.app.doc.rows[1].tesserae.len();
+        b.app.selection.rows = vec![b.app.doc.rows[1].id];
+        b.menu_on(1);
+        b.click_text(&format!("Delete {n} tiles"));
+        assert_eq!(b.app.doc.tessera_count(), before - 1 - n);
+    }
+}
