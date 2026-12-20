@@ -62,7 +62,7 @@ The interface (screenshots: `screenshots/design.png`, `preview.png`, `tiles.png`
 
 ## 8. Tile menu, special tiles, straighter rows
 
-- **Right-click a tile** (Picture, Design and Tiles stages): change its colour or delete it.
+- **Right-click a tile** (Design and Tiles stages): change its colour or delete it.
 - **Gold, silver and mirror** (`Finish` in `model.rs`): reserved colour values with their own reflection in the Preview; named in all lists and never merged with similar colours.
 - Rows drawn **over existing tiles** go where they are drawn; before, they were pulled towards the rows underneath. Strokes that are straight apart from hand tremor become straight.
 - The paint brush and the eraser work while the Hand tool is selected.
