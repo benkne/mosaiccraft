@@ -13,36 +13,10 @@ use std::sync::Mutex;
 // ----------------------------------------------------------------------------------------
 // Settings
 
-/// The kind of tesserae: decides gloss, surface texture, edge shape and colour variation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Material {
-    GlassSmalti,
-    VitreousGlass,
-    GlazedCeramic,
-    MatteStone,
-}
+pub use crate::model::Material;
 
+/// The numbers of each kind of tesserae: gloss, surface texture, edge shape and colour variation.
 impl Material {
-    pub const ALL: [Material; 4] = [Material::GlassSmalti, Material::VitreousGlass, Material::GlazedCeramic, Material::MatteStone];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Material::GlassSmalti => "Glass smalti",
-            Material::VitreousGlass => "Vitreous glass",
-            Material::GlazedCeramic => "Glazed ceramic",
-            Material::MatteStone => "Matte stone",
-        }
-    }
-
-    pub fn hint(self) -> &'static str {
-        match self {
-            Material::GlassSmalti => "Hand-cut enamel glass: uneven, pitted, glossy faces, every piece set at its own angle",
-            Material::VitreousGlass => "Pressed glass tiles: flat glossy tops with bevelled edges",
-            Material::GlazedCeramic => "Ceramic with a glaze: smooth, satin to glossy, rounded edges",
-            Material::MatteStone => "Natural stone or unglazed ceramic: matte, grainy, more colour variation",
-        }
-    }
-
     pub fn params(self) -> MaterialParams {
         match self {
             Material::GlassSmalti => MaterialParams {
@@ -111,7 +85,43 @@ impl Material {
                 tilt_deg: 2.5,
                 height_var: 0.18,
                 color_var: 0.07,
-                in_tile_var: 0.09,
+                in_tile_var: 0.05,
+            },
+            // Honed marble: a soft satin sheen, slightly rounded (tumbled) edges.
+            Material::Marble => MaterialParams {
+                spec_sharp: 0.22,
+                shin_sharp: 110.0,
+                spec_broad: 0.07,
+                shin_broad: 12.0,
+                env: 0.25,
+                noise_amp: 0.03,
+                noise_scale: 3.5,
+                fine_amp: 0.004,
+                fine_scale: 0.5,
+                pits: 0.0,
+                bevel: 0.7,
+                tilt_deg: 1.6,
+                height_var: 0.12,
+                color_var: 0.06,
+                in_tile_var: 0.02,
+            },
+            // Travertine: matte, slightly rough, open pores (from the detail map).
+            Material::Travertine => MaterialParams {
+                spec_sharp: 0.0,
+                shin_sharp: 1.0,
+                spec_broad: 0.015,
+                shin_broad: 5.0,
+                env: 0.0,
+                noise_amp: 0.04,
+                noise_scale: 2.2,
+                fine_amp: 0.015,
+                fine_scale: 0.35,
+                pits: 0.0,
+                bevel: 0.6,
+                tilt_deg: 2.0,
+                height_var: 0.15,
+                color_var: 0.06,
+                in_tile_var: 0.03,
             },
         }
     }
@@ -163,6 +173,15 @@ fn finish_params(f: Finish, base: &MaterialParams) -> MaterialParams {
         color_var: 0.02,
         in_tile_var: 0.0,
         ..*base
+    }
+}
+
+/// Surface parameters of a tile of material `m` with special finish `metal` (0 = none, else 1 + `Finish`).
+fn surface_params(m: Material, metal: u8) -> MaterialParams {
+    let base = m.params();
+    match metal {
+        0 => base,
+        k => finish_params(Finish::ALL[(k - 1) as usize], &base),
     }
 }
 
@@ -230,7 +249,6 @@ pub struct RenderSettings {
     pub intensity: f32,
     /// Light from the room (fills the shadows).
     pub ambient: f32,
-    pub material: Material,
     /// Grout colour; None = the document's grout colour.
     pub grout_color: Option<Rgb>,
     /// How far the tile faces stand above the grout (mm).
@@ -246,7 +264,6 @@ impl Default for RenderSettings {
             elevation_deg: 35.0,
             intensity: 1.0,
             ambient: 0.32,
-            material: Material::GlassSmalti,
             grout_color: None,
             grout_depth_mm: 1.2,
             softness: 0.35,
@@ -273,7 +290,6 @@ impl RenderSettings {
         for f in [self.azimuth_deg, self.elevation_deg, self.intensity, self.ambient, self.grout_depth_mm, self.softness] {
             h.u32(f.to_bits());
         }
-        h.u32(self.material as u32);
         match self.grout_color {
             Some(c) => h.u32(0x0100_0000 | (c.0 as u32) << 16 | (c.1 as u32) << 8 | c.2 as u32),
             None => h.u32(7),
@@ -311,6 +327,17 @@ pub fn doc_fingerprint(doc: &Document) -> u64 {
     h.u32(doc.width_mm.to_bits());
     h.u32(doc.height_mm.to_bits());
     h.u32(rgb_u32(doc.grout));
+    // Textures: the default, the palette (shades take the texture of their palette colour).
+    h.u32(doc.texture as u32);
+    for c in &doc.palette.colors {
+        h.u32(rgb_u32(*c));
+    }
+    for (k, m) in &doc.palette.textures {
+        for b in k.bytes() {
+            h.u32(b as u32);
+        }
+        h.u32(*m as u32 | 0x100);
+    }
     h.u32(doc.rows.len() as u32);
     for r in &doc.rows {
         h.u32(r.id as u32);
@@ -557,6 +584,12 @@ struct Tile {
     col: [f32; 3],
     /// 0 = ordinary tile, else 1 + `Finish` (gold, silver, mirror).
     metal: u8,
+    /// Its material (texture), as `Material as u8`.
+    mat: u8,
+    /// Where the tile lies on the slab of its material, and the tones of its pattern (linear).
+    frame: crate::texture::Frame,
+    dark: [f32; 3],
+    light: [f32; 3],
     /// Height of the face at the centroid (mm) and its slope (mm per mm).
     h0: f32,
     gx: f32,
@@ -605,9 +638,9 @@ fn bevel_profile(d: f32, b: f32) -> (f32, f32) {
     (depth * (1.0 - s), (depth * u / (b * s)).min(4.0))
 }
 
-fn build_tiles(doc: &Document, s: f32, m: &MaterialParams, depth: f32) -> Vec<Tile> {
+fn build_tiles(doc: &Document, s: f32, depth: f32) -> Vec<Tile> {
     let mut out = Vec::with_capacity(doc.tessera_count());
-    let ordinary = m;
+    let texture_of = doc.texture_of();
     for row in &doc.rows {
         for (i, t) in row.tesserae.iter().enumerate() {
             if t.poly.len() < 3 {
@@ -615,8 +648,10 @@ fn build_tiles(doc: &Document, s: f32, m: &MaterialParams, depth: f32) -> Vec<Ti
             }
             let base = row.color_of(t);
             let metal = base.finish().map_or(0, |f| f as u8 + 1);
-            let own = base.finish().map(|f| finish_params(f, ordinary));
-            let m = own.as_ref().unwrap_or(ordinary);
+            let mat = texture_of.get(base);
+            let m = &surface_params(mat, metal);
+            let (dark, light) = crate::texture::tones(base, mat);
+            let lin = |c: Rgb| [srgb_to_linear(c.0), srgb_to_linear(c.1), srgb_to_linear(c.2)];
             let tilt = m.tilt_deg.to_radians().tan();
             let seed = mix64(row.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (i as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93) ^ 0x1234_5678);
             let mut rng = Rng::new(seed);
@@ -641,6 +676,17 @@ fn build_tiles(doc: &Document, s: f32, m: &MaterialParams, depth: f32) -> Vec<Ti
             col[0] *= bright * (1.0 + warm);
             col[1] *= bright;
             col[2] *= bright * (1.0 - warm);
+            // The pattern darkens and lightens parts of the face: the ground between is set so the
+            // whole piece still averages its design colour.
+            if metal == 0 {
+                let (md, ml) = crate::texture::means(mat);
+                let (dl, ll) = (lin(dark), lin(light));
+                for c in 0..3 {
+                    // After `alb += (dark - alb)·d` then `alb += (light - alb)·l` on average.
+                    let rest = (1.0 - md) * (1.0 - ml);
+                    col[c] = ((col[c] - dl[c] * md * (1.0 - ml) - ll[c] * ml) / rest.max(0.5)).max(0.0);
+                }
+            }
             // Hand-set: each piece a little tilted and higher or lower.
             let ang = rng.f() * std::f32::consts::TAU;
             let mag = tilt * rng.f().sqrt();
@@ -652,6 +698,10 @@ fn build_tiles(doc: &Document, s: f32, m: &MaterialParams, depth: f32) -> Vec<Ti
                 edges,
                 col,
                 metal,
+                mat: mat as u8,
+                frame: crate::texture::Frame::of(row.id, i),
+                dark: lin(dark),
+                light: lin(light),
                 h0: depth + m.height_var * 0.5 * rng.sym(),
                 gx: mag * ang.cos(),
                 gy: mag * ang.sin(),
@@ -758,8 +808,9 @@ struct GPix {
     ggx: i16,
     ggy: i16,
     gao: u8,
-    /// See `Tile::metal`.
+    /// See `Tile::metal` and `Tile::mat`.
     metal: u8,
+    mat: u8,
 }
 
 /// The surface of the rendered board, computed once per design / material / resolution; the
@@ -768,17 +819,16 @@ pub struct GBuffer {
     pub w: usize,
     pub h: usize,
     pub px_per_mm: f32,
-    material: Material,
     /// Height map (mm, grout = 0) for the cast shadows.
     hm: Vec<f32>,
     hmax: f32,
     px: Vec<GPix>,
 }
 
-/// Fingerprint of the settings the geometry buffer depends on (material and grout depth).
+/// Fingerprint of the settings the geometry buffer depends on (the grout depth; the materials
+/// belong to the document).
 pub fn geometry_fingerprint(st: &RenderSettings) -> u64 {
     let mut h = Fnv::new();
-    h.u32(st.material as u32);
     h.u32(st.grout_depth_mm.to_bits());
     h.0
 }
@@ -788,9 +838,8 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
     let s = px_per_mm.max(0.05);
     let w = (doc.width_mm * s).round().max(1.0) as usize;
     let h = (doc.height_mm * s).round().max(1.0) as usize;
-    let m = st.material.params();
     let depth = st.grout_depth_mm.max(0.0);
-    let tiles = build_tiles(doc, s, &m, depth);
+    let tiles = build_tiles(doc, s, depth);
 
     // Bucket the tiles by band of rows.
     const BAND: usize = 16;
@@ -869,7 +918,9 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
         let fine_amp = m.fine_amp * (m.fine_scale / fine_scale).min(1.0).max(0.4);
         (m, noise_scale, fine_scale, fine_amp)
     };
-    let surfaces = [surface(m), surface(finish_params(Finish::Gold, &m)), surface(finish_params(Finish::Silver, &m)), surface(finish_params(Finish::Mirror, &m))];
+    // By material and finish: index mat * 4 + metal.
+    let surfaces: Vec<_> = Material::ALL.into_iter().flat_map(|mat| (0..4u8).map(move |k| surface(surface_params(mat, k)))).collect();
+    let relief_depth: Vec<f32> = Material::ALL.into_iter().map(crate::texture::relief_depth_mm).collect();
     let sand_scale = 0.25f32.max(2.0 / s);
     let ids = &ids;
 
@@ -903,8 +954,9 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
                     continue;
                 }
                 let t = &tiles[(id - 1) as usize];
-                let (m, noise_scale, fine_scale, fine_amp) = surfaces[t.metal as usize];
+                let (m, noise_scale, fine_scale, fine_amp) = surfaces[t.mat as usize * 4 + t.metal as usize];
                 o.metal = t.metal;
+                o.mat = t.mat;
                 let (d, qx, qy) = t.nearest(px, py);
                 let dmm = d / s;
                 let (_, slope) = bevel_profile(dmm, t.bevel);
@@ -951,6 +1003,24 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
                     let f = 1.0 + m.in_tile_var * (mv + 0.4 * fv);
                     alb = [alb[0] * f, alb[1] * f, alb[2] * f];
                 }
+                // The pattern of the material: veins, grain, bands and pores, bubbles, flecks.
+                if t.metal == 0 {
+                    let mat = Material::ALL[t.mat as usize];
+                    let depth = relief_depth[t.mat as usize];
+                    let d = crate::texture::sample(mat, &t.frame, (px - t.cx) / s, (py - t.cy) / s, depth > 0.0);
+                    for c in 0..3 {
+                        alb[c] += (t.dark[c] - alb[c]) * d.dark;
+                        alb[c] += (t.light[c] - alb[c]) * d.light;
+                    }
+                    if depth > 0.0 {
+                        gx += d.rx * depth;
+                        gy += d.ry * depth;
+                        // Deep pores hold shadow and a little dust.
+                        if d.relief < 0.4 {
+                            dirt *= 1.0 - (0.4 - d.relief) * 0.9;
+                        }
+                    }
+                }
                 o.tgx = q_slope(gx);
                 o.tgy = q_slope(gy);
                 for c in 0..3 {
@@ -968,18 +1038,36 @@ pub fn build_gbuffer(doc: &Document, px_per_mm: f32, st: &RenderSettings) -> GBu
             }
         }
     });
-    GBuffer { w, h, px_per_mm: s, material: st.material, hm, hmax, px }
+    GBuffer { w, h, px_per_mm: s, hm, hmax, px }
 }
 
 // ----------------------------------------------------------------------------------------
 // Shading
 
+/// The grout: no highlight.
+const MATTE: MaterialParams = MaterialParams {
+    spec_sharp: 0.0,
+    shin_sharp: 1.0,
+    spec_broad: 0.0,
+    shin_broad: 1.0,
+    env: 0.0,
+    noise_amp: 0.0,
+    noise_scale: 1.0,
+    fine_amp: 0.0,
+    fine_scale: 1.0,
+    pits: 0.0,
+    bevel: 0.0,
+    tilt_deg: 0.0,
+    height_var: 0.0,
+    color_var: 0.0,
+    in_tile_var: 0.0,
+};
+
 /// Light the geometry: the light from `st` stays fixed in the room, the board is turned by
 /// `tilt` (seen from straight in front, so a flat board is lit exactly as before).
 pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> image::RgbaImage {
     let (w, h, s) = (g.w, g.h, g.px_per_mm);
-    let m = g.material.params();
-    let gloss = m.spec_broad > 0.0 || m.spec_sharp > 0.0;
+    let mats: Vec<MaterialParams> = Material::ALL.into_iter().map(Material::params).collect();
     let tilted = !tilt.is_flat();
     // Light and viewer in the coordinates of the (turned) board.
     let lw = st.light_dir();
@@ -1045,7 +1133,8 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
     };
 
     // Shade a surface point with normal from the slope (gx, gy) in mm per mm.
-    let light = |gx: f32, gy: f32, sh: f32, ao: f32, gloss: bool| -> [f32; 2] {
+    let light = |gx: f32, gy: f32, sh: f32, ao: f32, m: &MaterialParams| -> [f32; 2] {
+        let gloss = m.spec_broad > 0.0 || m.spec_sharp > 0.0;
         let inv = 1.0 / (gx * gx + gy * gy + 1.0).sqrt();
         let n = [-gx * inv, -gy * inv, inv];
         let ndl = (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
@@ -1126,7 +1215,7 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
                 let grout_px = |with_shadow: bool| -> [f32; 3] {
                     let ao = p.gao as f32 / 255.0;
                     let sh = if with_shadow { shadow(px, py, hm[i]) } else { 0.6 };
-                    let lt = light(p.ggx as f32 / SLOPE_Q, p.ggy as f32 / SLOPE_Q, sh * (0.55 + 0.45 * ao), ao, false);
+                    let lt = light(p.ggx as f32 / SLOPE_Q, p.ggy as f32 / SLOPE_Q, sh * (0.55 + 0.45 * ao), ao, &MATTE);
                     let a = (1.0 + 0.09 * (p.gnv as f32 / 127.0)) * lt[0];
                     [grout[0] * a, grout[1] * a, grout[2] * a]
                 };
@@ -1137,7 +1226,7 @@ pub fn shade(g: &GBuffer, grout_rgb: Rgb, st: &RenderSettings, tilt: Tilt) -> im
                     let lt = if p.metal > 0 {
                         [metal(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, p.metal, px, py), 0.0]
                     } else {
-                        light(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, gloss)
+                        light(p.tgx as f32 / SLOPE_Q, p.tgy as f32 / SLOPE_Q, sh, p.tao as f32 / 255.0, &mats[p.mat as usize])
                     };
                     let sp = lt[1] * (p.dirt as f32 / 255.0);
                     // Tilted towards the mirror angle, every flat top reflects the light at once.

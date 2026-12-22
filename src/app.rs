@@ -273,6 +273,8 @@ pub struct MosaicApp {
     pub view_before_tiles: Option<(f32, Vec2)>,
     pub show_rulers: bool,
     pub show_outlines: bool,
+    /// Draw the material patterns (veins, grain, …) on the tiles in the Design view.
+    pub show_textures: bool,
     pub show_guides: bool,
     pub show_shapes: bool,
     pub status: Option<(String, f64)>,
@@ -372,6 +374,7 @@ impl MosaicApp {
             view_before_tiles: None,
             show_rulers: true,
             show_outlines: true,
+            show_textures: true,
             show_guides: true,
             show_shapes: true,
             status: None,
@@ -1985,6 +1988,7 @@ impl MosaicApp {
             ui.separator();
             ui.checkbox(&mut self.show_rulers, "Rulers");
             ui.checkbox(&mut self.show_outlines, "Tile outlines");
+            ui.checkbox(&mut self.show_textures, "Tile textures");
             ui.checkbox(&mut self.show_guides, "Guide lines");
             ui.checkbox(&mut self.show_shapes, "Areas");
             if let Some(r) = &mut self.doc.reference {
@@ -2057,6 +2061,9 @@ impl MosaicApp {
             self.stage_note(ctx, r, lift);
         }
         let _ = dock_h;
+        if matches!(self.stage, Stage::Design | Stage::Tiles) && r.width() > 360.0 {
+            self.view_pill(ctx, r);
+        }
         self.zoom_pill(ctx, r, zoom_lift);
         self.toast(ctx, r);
     }
@@ -2120,6 +2127,68 @@ impl MosaicApp {
             .show(ctx, |ui| {
                 floating_frame(16).inner_margin(egui::Margin::symmetric(14, 7)).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(text).size(12.5).color(INK_DIM)).extend());
+                });
+            });
+    }
+
+    /// Top left of the board while designing: what the board shows. The picture can be hidden so
+    /// the tiles lie on the grout alone (P), the grout colour changed at once, and the textures
+    /// turned off.
+    fn view_pill(&mut self, ctx: &egui::Context, r: egui::Rect) {
+        egui::Area::new(egui::Id::unique("view-pill"))
+            .pivot(egui::Align2::LEFT_TOP)
+            .fixed_pos(egui::pos2(r.left() + 14.0, r.top() + 14.0))
+            .constrain(false)
+            .show(ctx, |ui| {
+                floating_frame(18).inner_margin(egui::Margin::symmetric(6, 4)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let chip = |on: bool, t: &str| {
+                            egui::Button::selectable(on, RichText::new(t).size(12.5).color(if on { ACCENT_TEXT } else { INK_DIM })).min_size(egui::vec2(0.0, 26.0)).corner_radius(13)
+                        };
+                        if let Some(p) = &mut self.doc.reference {
+                            let on = p.visible;
+                            let text = if on { "🖼 Picture" } else { "🖼 Picture hidden" };
+                            if ui.add(chip(on, text)).on_hover_text("Show or hide the reference picture (P).\nHidden, the tiles lie on the grout alone: judge the design with its grout colour.").clicked() {
+                                p.visible = !on;
+                            }
+                        }
+                        // The grout colour: a swatch with the colour mixer and the usual grouts.
+                        let g = self.doc.grout;
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(74.0, 26.0), Sense::click());
+                        let hov = resp.hovered();
+                        if hov {
+                            ui.painter().rect_filled(rect, 13.0, PAPER_SUNK);
+                        }
+                        let sw = egui::Rect::from_center_size(egui::pos2(rect.left() + 15.0, rect.center().y), egui::vec2(16.0, 16.0));
+                        ui.painter().rect(sw, 4.0, Color32::from_rgb(g.0, g.1, g.2), Stroke::new(1.0, Color32::from_black_alpha(70)), egui::StrokeKind::Inside);
+                        ui.painter().text(egui::pos2(sw.right() + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, "Grout", egui::FontId::proportional(12.5), INK_DIM);
+                        let resp = resp.on_hover_text("Grout colour: it changes how the whole mosaic reads");
+                        egui::Popup::from_toggle_button_response(&resp).id(egui::Id::unique("view-pill-grout")).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                            ui.label(RichText::new("Grout colour").size(12.0).color(INK_MUTED));
+                            ui.horizontal(|ui| {
+                                for (name, c) in GROUTS {
+                                    let (rr, rs) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+                                    let on = self.doc.grout == c;
+                                    ui.painter().rect(rr.shrink(1.0), 5.0, Color32::from_rgb(c.0, c.1, c.2), if on { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, Color32::from_black_alpha(60)) }, egui::StrokeKind::Inside);
+                                    if rs.on_hover_text(name).clicked() && !on {
+                                        self.push_undo();
+                                        self.doc.grout = c;
+                                        self.dirty = true;
+                                    }
+                                }
+                            });
+                            let mut col = Color32::from_rgb(g.0, g.1, g.2);
+                            if egui::color_picker::color_picker_color32(ui, &mut col, egui::color_picker::Alpha::Opaque) {
+                                self.doc.grout = Rgb(col.r(), col.g(), col.b());
+                                self.dirty = true;
+                            }
+                        });
+                        let on = self.show_textures;
+                        if ui.add(chip(on, "▦ Textures")).on_hover_text("Show the material of the tiles: marble veins, stone grain, glass flecks").clicked() {
+                            self.show_textures = !on;
+                        }
+                    });
                 });
             });
     }
@@ -2313,6 +2382,16 @@ impl MosaicApp {
         }
     }
 }
+
+/// The usual grout colours.
+pub const GROUTS: [(&str, Rgb); 6] = [
+    ("White", Rgb(236, 233, 226)),
+    ("Ivory", Rgb(222, 212, 190)),
+    ("Light grey", Rgb(186, 186, 180)),
+    ("Grey", Rgb(150, 150, 146)),
+    ("Anthracite", Rgb(64, 66, 70)),
+    ("Black", Rgb(28, 28, 30)),
+];
 
 pub fn fmt_num(v: f32) -> String {
     if (v - v.round()).abs() < 0.05 { format!("{:.0}", v) } else { format!("{:.1}", v) }

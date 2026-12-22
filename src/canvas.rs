@@ -3,6 +3,7 @@
 use crate::app::*;
 use crate::geom::*;
 use crate::model::*;
+use crate::texture;
 use crate::theme::*;
 use eframe::egui::{self, Color32, CursorIcon, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape as EShape, Stroke};
 
@@ -65,11 +66,112 @@ fn paint_sheen(painter: &egui::Painter, pts: &[Pos2], triangles: &[[usize; 3]], 
 
 /// A filled colour swatch; gold, silver and mirror get their sheen.
 pub fn paint_swatch(painter: &egui::Painter, r: Rect, radius: u8, c: Rgb) {
+    paint_swatch_tex(painter, r, radius, c, None);
+}
+
+/// A colour swatch showing the pattern of its texture (marble veins, stone grain, …).
+pub fn paint_swatch_tex(painter: &egui::Painter, r: Rect, radius: u8, c: Rgb, tex: Option<Material>) {
     painter.rect_filled(r, radius, c32(c));
     if c.finish().is_some() {
         let i = r.shrink(1.0 + radius as f32 * 0.25);
         paint_sheen(painter, &[i.left_top(), i.right_top(), i.right_bottom(), i.left_bottom()], &[[0, 1, 2], [0, 2, 3]], c);
+    } else if let Some(m) = tex {
+        // About 14 mm of the material across a small swatch, more on a big one.
+        let i = r.shrink(radius as f32 * 0.3);
+        let mm = (i.width() * 0.6).clamp(14.0, 40.0);
+        // A part of the slab with a vein running through.
+        let f = texture::Frame { ox: 0.2, oy: 0.18, cos: 1.0, sin: 0.0 };
+        let set = texture_set(painter.ctx());
+        let (dark, light) = texture::tones(c, m);
+        let pts = [i.left_top(), i.right_top(), i.right_bottom(), i.left_bottom()];
+        let doc = [v2(0.0, 0.0), v2(mm, 0.0), v2(mm, mm * i.height() / i.width().max(1.0)), v2(0.0, mm * i.height() / i.width().max(1.0))];
+        for (layer, tone) in [(&set.dark, dark), (&set.light, light)] {
+            let mut mesh = Mesh::with_texture(layer[m as usize].id());
+            for (p, d) in pts.iter().zip(doc) {
+                let (u, v) = f.uv(d.x, d.y);
+                mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: Pos2::new(u, v), color: faded(tone, m) });
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.add(EShape::mesh(mesh));
+        }
     }
+}
+
+/// The tone of a pattern layer, as a premultiplied vertex colour at the Design view's strength.
+fn faded(tone: Rgb, m: Material) -> Color32 {
+    let a = texture::flat_strength(m);
+    let k = |c: u8| (c as f32 * a).round() as u8;
+    Color32::from_rgba_premultiplied(k(tone.0), k(tone.1), k(tone.2), (a * 255.0).round() as u8)
+}
+
+/// The detail maps of the materials as textures (white with the pattern in alpha), made once.
+pub struct TextureSet {
+    pub dark: Vec<egui::TextureHandle>,
+    pub light: Vec<egui::TextureHandle>,
+}
+
+pub fn texture_set(ctx: &egui::Context) -> std::sync::Arc<TextureSet> {
+    let id = egui::Id::unique("mosaic-texture-set");
+    if let Some(t) = ctx.data(|d| d.get_temp::<std::sync::Arc<TextureSet>>(id)) {
+        return t;
+    }
+    let opts = egui::TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::Repeat,
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+    };
+    let load = |name: String, alpha: &[u8]| {
+        let rgba: Vec<u8> = alpha.iter().flat_map(|a| [255, 255, 255, *a]).collect();
+        ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([texture::MAP, texture::MAP], &rgba), opts)
+    };
+    let set = std::sync::Arc::new(TextureSet {
+        dark: Material::ALL.iter().map(|m| load(format!("texture-dark-{m:?}"), &texture::detail(*m).dark)).collect(),
+        light: Material::ALL.iter().map(|m| load(format!("texture-light-{m:?}"), &texture::detail(*m).light)).collect(),
+    });
+    ctx.data_mut(|d| d.insert_temp(id, set.clone()));
+    set
+}
+
+/// The textures as a grid of small labelled swatches in colour `c`. `default` adds a first
+/// choice "Default" (None) showing that texture. Returns the choice that was clicked.
+pub fn texture_chips(ui: &mut egui::Ui, c: Rgb, selected: Option<Material>, default: Option<Material>) -> Option<Option<Material>> {
+    let mut picked = None;
+    let mut items: Vec<(Option<Material>, String, Material)> = Vec::new();
+    if let Some(d) = default {
+        items.push((None, "Default".into(), d));
+    }
+    items.extend(Material::ALL.iter().map(|m| (Some(*m), m.short().to_string(), *m)));
+    // As many across as fit with the whole label.
+    let avail = ui.available_width().min(340.0);
+    let across = ((avail + 4.0) / 100.0).floor().clamp(2.0, 4.0) as usize;
+    let w = ((avail - 4.0 * (across - 1) as f32) / across as f32).floor();
+    let swatch_c = if c.finish().is_some() { Rgb(200, 196, 188) } else { c };
+    egui::Grid::new(ui.next_auto_id()).spacing(egui::vec2(4.0, 4.0)).show(ui, |ui| {
+        for (k, (choice, label, m)) in items.into_iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 26.0), Sense::click());
+            let on = choice == selected;
+            let edge = if on { Stroke::new(2.0, ACCENT) } else { Stroke::new(1.0, if resp.hovered() { INK_MUTED } else { LINE_STRONG }) };
+            ui.painter().rect(r, 5.0, if on { ACCENT_SOFT } else { PAPER_RAISED }, edge, egui::StrokeKind::Inside);
+            let sw = Rect::from_min_size(r.min + egui::vec2(4.0, 4.0), egui::vec2(18.0, 18.0));
+            paint_swatch_tex(ui.painter(), sw, 3, swatch_c, Some(m));
+            ui.painter().rect_stroke(sw, 3.0, Stroke::new(1.0, Color32::from_black_alpha(40)), egui::StrokeKind::Inside);
+            let font = FontId::proportional(if w < 70.0 { 11.0 } else { 12.0 });
+            ui.painter().with_clip_rect(r.shrink(2.0)).text(Pos2::new(sw.right() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, INK_DIM);
+            let tip = match choice {
+                None => format!("The default texture of this mosaic ({})", m.label()),
+                Some(m) => format!("{}: {}", m.label(), m.hint()),
+            };
+            if resp.on_hover_text(tip).clicked() {
+                picked = Some(choice);
+            }
+            if (k + 1) % across == 0 {
+                ui.end_row();
+            }
+        }
+    });
+    picked
 }
 
 /// Gold, silver and mirror as three labelled buttons in a row; returns the one that was clicked.
@@ -220,11 +322,52 @@ impl MosaicApp {
         let n = menu.targets.len();
         let mut pick: Option<Rgb> = None;
         let mut delete = false;
+        // The colours among the tiles the menu acts on, most frequent first.
+        let mut groups: Vec<(Rgb, usize)> = Vec::new();
+        for (row, tile) in &menu.targets {
+            let Some(c) = self.doc.row_index(*row).and_then(|i| self.doc.rows[i].tesserae.get(*tile).map(|t| self.doc.rows[i].color_of(t))) else { continue };
+            match groups.iter_mut().find(|g| g.0 == c) {
+                Some(g) => g.1 += 1,
+                None => groups.push((c, 1)),
+            }
+        }
+        groups.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut only: Option<Rgb> = None;
+        let mut retexture: Option<Option<Material>> = None;
+        let tex_now = self.doc.palette.texture(color);
+        let tex_default = self.doc.texture;
+        let labels = self.doc.palette.clone();
         let shown = egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             const CELL: f32 = 26.0;
             const ACROSS: usize = 8;
             ui.set_width(CELL * ACROSS as f32);
             ui.spacing_mut().item_spacing.y = 6.0;
+            if n > 1 {
+                // Narrow the selection down to the tiles of one colour.
+                ui.menu_button(format!("Selection  ·  {n} tiles"), |ui| {
+                    ui.set_min_width(220.0);
+                    ui.label(egui::RichText::new("Keep only the tiles of one colour").size(12.0).color(INK_MUTED));
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for (c, k) in &groups {
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(r, 4.0, ACCENT_SOFT);
+                            }
+                            let sw = Rect::from_min_size(r.min + egui::vec2(4.0, 4.0), egui::vec2(18.0, 18.0));
+                            paint_swatch(ui.painter(), sw, 4, *c);
+                            ui.painter().rect_stroke(sw, 4.0, Stroke::new(1.0, Color32::from_black_alpha(50)), egui::StrokeKind::Inside);
+                            let name = labels.label(*c).map(|l| format!("{l}  {}", c.to_hex())).unwrap_or_else(|| c.name());
+                            ui.painter().text(Pos2::new(sw.right() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, format!("Only {name}"), FontId::proportional(12.5), INK);
+                            ui.painter().text(Pos2::new(r.right() - 6.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{k}"), FontId::proportional(12.0), INK_MUTED);
+                            if resp.clicked() {
+                                only = Some(*c);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+            }
             let title = if n > 1 { format!("Colour of {n} selected tiles") } else { "Tile colour".into() };
             ui.label(egui::RichText::new(title).size(12.0).color(INK_MUTED));
             egui::ScrollArea::vertical().max_height(CELL * 5.0).show(ui, |ui| {
@@ -259,6 +402,17 @@ impl MosaicApp {
                     ui.close();
                 }
             }
+            if color.finish().is_none() {
+                let title = if groups.len() > 1 { format!("Texture of these {} colours", groups.len()) } else { "Texture of this colour".to_string() };
+                ui.menu_button(title, |ui| {
+                    ui.set_min_width(280.0);
+                    ui.label(egui::RichText::new("For every tile of the colour, here and elsewhere").size(12.0).color(INK_MUTED));
+                    if let Some(choice) = texture_chips(ui, color, tex_now, Some(tex_default)) {
+                        retexture = Some(choice);
+                        ui.close();
+                    }
+                });
+            }
             ui.separator();
             let what = if n > 1 { format!("Delete {n} tiles") } else { "Delete tile".into() };
             if ui.add(egui::Button::new(egui::RichText::new(what).color(TERRACOTTA)).min_size(wide)).clicked() {
@@ -286,7 +440,28 @@ impl MosaicApp {
             // Tile numbers in the row have shifted.
             self.selection = Selection::default();
         }
-        if delete || shown.is_none_or(|s| s.response.should_close()) {
+        if let Some(m) = retexture {
+            self.push_undo();
+            for (c, _) in &groups {
+                if c.finish().is_none() {
+                    self.doc.palette.set_texture(*c, m);
+                }
+            }
+            self.dirty = true;
+        }
+        if let Some(c) = only {
+            let keep: Vec<(u64, usize)> = menu
+                .targets
+                .iter()
+                .copied()
+                .filter(|(row, tile)| self.doc.row_index(*row).and_then(|i| self.doc.rows[i].tesserae.get(*tile).map(|t| self.doc.rows[i].color_of(t))) == Some(c))
+                .collect();
+            let k = keep.len();
+            self.selection = Selection { tiles: keep, ..Default::default() };
+            self.on_selection_changed();
+            self.flash(format!("{k} tiles of {} selected", c.name()));
+        }
+        if delete || only.is_some() || retexture.is_some() || shown.is_none_or(|s| s.response.should_close()) {
             self.tile_menu = None;
         }
     }
@@ -897,8 +1072,17 @@ impl MosaicApp {
         let hidden = self.hide_tiles && self.stage == Stage::Picture;
         let visible = if realistic || hidden { Rect::NOTHING } else { rect.expand(4.0) };
         let detail = view.zoom * self.params.width.max(4.0) > 14.0;
+        // The material patterns: one mesh per material and layer over all tiles.
+        let textured = self.show_textures && view.zoom * self.params.width.max(4.0) > 5.0;
+        let texture_of = self.doc.texture_of();
+        let set = if textured { Some(texture_set(ui.ctx())) } else { None };
+        let mut layers: Vec<Mesh> = match &set {
+            Some(s) => s.dark.iter().chain(&s.light).map(|t| Mesh::with_texture(t.id())).collect(),
+            None => Vec::new(),
+        };
+        let nmat = Material::ALL.len();
         for r in &self.doc.rows {
-            for t in &r.tesserae {
+            for (ti, t) in r.tesserae.iter().enumerate() {
                 let b = Bounds::of(&t.poly);
                 let sr = Rect::from_min_max(view.to_screen(b.min), view.to_screen(b.max));
                 if !visible.intersects(sr) {
@@ -925,6 +1109,29 @@ impl MosaicApp {
                     let glaze = col.shade(0.07);
                     fill_poly(painter, ip, &inner, Color32::from_rgba_unmultiplied(glaze.0, glaze.1, glaze.2, 150), Stroke::NONE);
                 }
+                if textured && col.finish().is_none() && t.poly.len() >= 3 {
+                    let m = texture_of.get(col);
+                    let f = texture::Frame::of(r.id, ti);
+                    let c = centroid(&t.poly);
+                    let (dark, light) = texture::tones(col, m);
+                    let tris = if is_convex(&t.poly) { (1..t.poly.len() - 1).map(|k| [0, k, k + 1]).collect() } else { triangulate(&t.poly) };
+                    for (layer, tone) in [(m as usize, dark), (nmat + m as usize, light)] {
+                        let mesh = &mut layers[layer];
+                        let base = mesh.vertices.len() as u32;
+                        for p in &t.poly {
+                            let (u, v) = f.uv_at(c, *p);
+                            mesh.vertices.push(egui::epaint::Vertex { pos: view.to_screen(*p), uv: Pos2::new(u, v), color: faded(tone, m) });
+                        }
+                        for tr in &tris {
+                            mesh.add_triangle(base + tr[0] as u32, base + tr[1] as u32, base + tr[2] as u32);
+                        }
+                    }
+                }
+            }
+        }
+        for mesh in layers {
+            if !mesh.is_empty() {
+                painter.add(EShape::mesh(mesh));
             }
         }
         paint_ref(true);
@@ -1340,6 +1547,29 @@ mod tests {
         assert_eq!(b.app.undo.len(), 1, "one undo step for the whole menu");
         b.app.do_undo();
         assert_eq!(b.colours(0), before);
+    }
+
+    #[test]
+    fn the_selection_can_be_narrowed_to_one_colour() {
+        let mut b = Bench::new();
+        // Two rows of different colours.
+        let (c0, c1) = (Rgb(250, 250, 250), Rgb(10, 10, 10));
+        for (i, c) in [(0, c0), (1, c1)] {
+            let r = &mut b.app.doc.rows[i];
+            r.colors = vec![c; r.colors.len().max(1)];
+            r.base_color = c;
+        }
+        let (n0, n1) = (b.app.doc.rows[0].tesserae.len(), b.app.doc.rows[1].tesserae.len());
+        b.app.selection.rows = vec![b.app.doc.rows[0].id, b.app.doc.rows[1].id];
+        b.menu_on(0);
+        b.click_text(&format!("Selection  ·  {} tiles", n0 + n1));
+        b.click_text(&format!("Only {}", c1.to_hex()));
+        let sel = &b.app.selection;
+        assert!(sel.rows.is_empty());
+        assert_eq!(sel.tiles.len(), n1, "only the dark tiles");
+        assert!(sel.tiles.iter().all(|(id, _)| *id == b.app.doc.rows[1].id));
+        assert!(b.app.tile_menu.is_none(), "the menu closes");
+        assert_eq!(b.app.doc.rows[0].tesserae.len(), n0, "nothing was changed");
     }
 
     #[test]

@@ -16,6 +16,7 @@ mod pdf;
 mod panels;
 mod refimage;
 mod render3d;
+mod texture;
 mod tilelist;
 #[cfg(test)]
 mod scenarios;

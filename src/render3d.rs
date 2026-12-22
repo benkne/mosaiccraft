@@ -10,8 +10,6 @@
 //! geometry buffer (`GBuffer`) at a lower resolution while the mouse moves, sharp after release.
 
 mod engine;
-#[cfg(test)]
-mod reference_v1;
 
 pub use engine::{build_gbuffer, doc_fingerprint, geometry_fingerprint, render_realistic, shade, GBuffer, LightPreset, Material, RenderSettings, Tilt};
 
@@ -420,17 +418,12 @@ impl MosaicApp {
         }
         ui.label(egui::RichText::new("Right-drag the board to turn it in your hands; the light stays put.").color(INK_MUTED).small());
         ui.add_space(6.0);
-        ui.label(egui::RichText::new("Material").color(ACCENT_TEXT).strong());
-        egui::ComboBox::from_id_salt("render-material").selected_text(s.material.label()).width(170.0).show_ui(ui, |ui| {
-            for m in Material::ALL {
-                ui.selectable_value(&mut s.material, m, m.label()).on_hover_text(m.hint());
-            }
-        });
-        ui.label(egui::RichText::new(s.material.hint()).color(INK_MUTED).small());
+        self.preview_textures_ui(ui);
+        let s = &mut self.render.settings;
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Grout").color(ACCENT_TEXT).strong());
         slider_row(ui, "Tiles stand out", egui::Slider::new(&mut s.grout_depth_mm, 0.0..=4.0).suffix(" mm"));
-        if ui.small_button("Reset look").on_hover_text("Default light, material and grout").clicked() {
+        if ui.small_button("Reset look").on_hover_text("Default light and grout depth").clicked() {
             *s = RenderSettings::default();
         }
         ui.add_space(6.0);
@@ -448,6 +441,52 @@ impl MosaicApp {
             String::new()
         };
         ui.label(egui::RichText::new(info).color(INK_MUTED).small());
+    }
+
+    /// The textures of the tiles: the default for colours without their own, and which colours
+    /// have which (set in Design › Colour, or by right-clicking a swatch or a tile).
+    fn preview_textures_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Textures").color(ACCENT_TEXT).strong());
+        // The colours on the board, by texture.
+        let texture_of = self.doc.texture_of();
+        let mut used: Vec<(Material, Vec<crate::model::Rgb>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for r in &self.doc.rows {
+            for t in &r.tesserae {
+                let c = r.color_of(t);
+                if c.finish().is_some() || !seen.insert(c) {
+                    continue;
+                }
+                let m = texture_of.get(c);
+                match used.iter_mut().find(|(k, _)| *k == m) {
+                    Some((_, v)) => v.push(c),
+                    None => used.push((m, vec![c])),
+                }
+            }
+        }
+        drop(texture_of);
+        used.sort_by_key(|(m, _)| *m as u8);
+        for (m, cols) in &used {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                crate::canvas::paint_swatch_tex(ui.painter(), r, 3, cols[0], Some(*m));
+                ui.label(egui::RichText::new(m.label()).color(INK_DIM));
+                let n = cols.len();
+                ui.label(egui::RichText::new(if n == 1 { "1 colour".to_string() } else { format!("{n} colours") }).color(INK_MUTED).small());
+            });
+        }
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new("Colours without a texture of their own:").color(INK_MUTED).small());
+        let d = self.doc.texture;
+        if let Some(Some(m)) = crate::canvas::texture_chips(ui, crate::model::Rgb(196, 190, 178), Some(d), None) {
+            if m != d {
+                self.push_undo();
+                self.doc.texture = m;
+                self.dirty = true;
+            }
+        }
+        ui.label(egui::RichText::new(self.doc.texture.hint()).color(INK_MUTED).small());
+        ui.label(egui::RichText::new("Each colour can have its own texture: Design › Colour, or right-click a swatch or a tile.").color(INK_MUTED).small());
     }
 
     /// Save the realistic render as a PNG picture (file dialog).
@@ -629,12 +668,20 @@ mod tests {
     fn flat_tile_keeps_its_colour() {
         for mat in Material::ALL {
             for col in [Rgb(180, 40, 40), Rgb(40, 90, 160), Rgb(230, 220, 200), Rgb(30, 30, 30)] {
-                let d = single_tile_doc(col);
-                let st = RenderSettings { material: mat, ..Default::default() };
-                let img = render_realistic(&d, 4.0, &st);
-                assert_eq!(img.width(), 160);
-                // Middle of the tile (away from the edges).
-                let c = avg(&img, 60, 60, 100, 100);
+                // Each piece shows another part of the slab (a vein, a cloud): on average over a
+                // few pieces the middle of the tile keeps the design colour.
+                let mut c = [0f32; 3];
+                for id in 1..=6u64 {
+                    let mut d = single_tile_doc(col);
+                    d.texture = mat;
+                    d.rows[0].id = id * 104_729;
+                    let img = render_realistic(&d, 4.0, &RenderSettings::default());
+                    assert_eq!(img.width(), 160);
+                    let a = avg(&img, 60, 60, 100, 100);
+                    for k in 0..3 {
+                        c[k] += a[k] / 6.0;
+                    }
+                }
                 let dist = ((c[0] - col.0 as f32).powi(2) + (c[1] - col.1 as f32).powi(2) + (c[2] - col.2 as f32).powi(2)).sqrt();
                 assert!(dist < 30.0, "{mat:?} {col:?} rendered as {c:?} (distance {dist})");
             }
@@ -680,21 +727,51 @@ mod tests {
         (max, sum as f32 / a.as_raw().len() as f32)
     }
 
+    /// Spread (standard deviation of the brightness) in a square of the picture.
+    fn spread(img: &image::RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
+        let lum: Vec<f32> = (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y, x))).map(|(y, x)| {
+            let p = img.get_pixel(x, y);
+            (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0
+        }).collect();
+        let mean = lum.iter().sum::<f32>() / lum.len() as f32;
+        (lum.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / lum.len() as f32).sqrt()
+    }
+
     #[test]
-    fn untilted_picture_matches_the_previous_renderer() {
-        // The geometry buffer + shading split must not change the flat picture.
-        let sun = sun_scene();
-        for mat in Material::ALL {
-            let st = RenderSettings { material: mat, ..Default::default() };
-            let new = render_realistic(&sun, 2.0, &st);
-            let old = reference_v1::render_realistic(&sun, 2.0, &st);
-            let (max, mean) = diff(&new, &old);
-            assert!(max <= 3 && mean < 0.05, "{mat:?}: max {max}, mean {mean}");
+    fn each_colour_renders_with_its_own_texture() {
+        let col = Rgb(0xe3, 0xdd, 0xd2);
+        let mut d = single_tile_doc(col);
+        d.palette = Palette::new("t", vec![col]);
+        let st = RenderSettings { elevation_deg: 70.0, ..Default::default() };
+        d.texture = Material::GlazedCeramic;
+        let plain = render_realistic(&d, 4.0, &st);
+        let key = doc_fingerprint(&d);
+        d.palette.set_texture(col, Some(Material::Marble));
+        assert_ne!(key, doc_fingerprint(&d), "the texture must start a new render");
+        let marble = render_realistic(&d, 4.0, &st);
+        let (_, mean) = diff(&plain, &marble);
+        assert!(mean > 0.3, "marble looks like ceramic (mean difference {mean})");
+        // Veins and clouds: much more going on inside the pieces than in an even glaze (each
+        // piece shows another part of the slab, so look at several).
+        let mut spreads = Vec::new();
+        for id in 1..9u64 {
+            let mut e = d.clone();
+            e.rows[0].id = id * 7919;
+            let mut f = e.clone();
+            f.palette.set_texture(col, None);
+            let (a, b) = (spread(&render_realistic(&f, 4.0, &st), 50, 50, 110, 110), spread(&render_realistic(&e, 4.0, &st), 50, 50, 110, 110));
+            spreads.push((a, b));
         }
-        let d = single_tile_doc(Rgb(120, 140, 90));
-        let st = RenderSettings { azimuth_deg: 270.0, elevation_deg: 20.0, grout_depth_mm: 2.0, softness: 0.0, grout_color: Some(Rgb(60, 60, 70)), ..Default::default() };
-        let (max, mean) = diff(&render_realistic(&d, 5.0, &st), &reference_v1::render_realistic(&d, 5.0, &st));
-        assert!(max <= 3 && mean < 0.05, "single tile: max {max}, mean {mean}");
+        let ceramic = spreads.iter().map(|s| s.0).sum::<f32>() / 8.0;
+        let marble_mean = spreads.iter().map(|s| s.1).sum::<f32>() / 8.0;
+        assert!(marble_mean > ceramic * 1.3, "marble spread {marble_mean}, ceramic {ceramic}");
+        // Still the colour of the design on the whole.
+        let c = avg(&marble, 50, 50, 110, 110);
+        let dist = ((c[0] - col.0 as f32).powi(2) + (c[1] - col.1 as f32).powi(2) + (c[2] - col.2 as f32).powi(2)).sqrt();
+        assert!(dist < 30.0, "marble tile rendered as {c:?}");
+        // A shade of the palette colour takes its texture too.
+        assert_eq!(d.texture_of().get(col.shade(-0.08)), Material::Marble);
+        assert_eq!(d.texture_of().get(Rgb(20, 90, 200)), Material::GlazedCeramic);
     }
 
     #[test]
@@ -716,9 +793,10 @@ mod tests {
     #[test]
     fn tilting_towards_the_light_brightens_a_tile() {
         for mat in Material::ALL {
-            let d = single_tile_doc(Rgb(150, 150, 150));
+            let mut d = single_tile_doc(Rgb(150, 150, 150));
+            d.texture = mat;
             // Light from the left, fairly low.
-            let st = RenderSettings { material: mat, azimuth_deg: 270.0, elevation_deg: 30.0, ..Default::default() };
+            let st = RenderSettings { azimuth_deg: 270.0, elevation_deg: 30.0, ..Default::default() };
             let g = build_gbuffer(&d, 4.0, &st);
             let mid = |tilt: Tilt| {
                 let img = shade(&g, d.grout, &st, tilt);
@@ -740,8 +818,9 @@ mod tests {
     fn glint_follows_the_tilt() {
         // Light from the top, 45° high: a glossy flat face shows the light's mirror highlight when
         // it is turned half way towards it (normal half-way between light and eye).
-        let d = single_tile_doc(Rgb(40, 60, 120));
-        let st = RenderSettings { material: Material::VitreousGlass, azimuth_deg: 0.0, elevation_deg: 45.0, ..Default::default() };
+        let mut d = single_tile_doc(Rgb(40, 60, 120));
+        d.texture = Material::VitreousGlass;
+        let st = RenderSettings { azimuth_deg: 0.0, elevation_deg: 45.0, ..Default::default() };
         let g = build_gbuffer(&d, 4.0, &st);
         let mid = |tilt: Tilt| avg(&shade(&g, d.grout, &st, tilt), 60, 60, 100, 100)[2];
         // Face turned upwards (towards the light at the top) by 22.5°: mirror angle.
@@ -787,8 +866,9 @@ mod tests {
             img.save(dir.join(format!("leaf-p{pitch:+.0}-y{yaw:+.0}.png"))).unwrap();
         }
         // Close-ups of the glass with the glint moving across.
-        let sun = sun_scene();
-        let st = RenderSettings { material: Material::VitreousGlass, ..Default::default() };
+        let mut sun = sun_scene();
+        sun.texture = Material::VitreousGlass;
+        let st = RenderSettings::default();
         let g = build_gbuffer(&sun, 6.0, &st);
         for (pitch, yaw) in [(0.0, 0.0), (-20.0, -20.0), (20.0, 20.0)] {
             let img = shade(&g, sun.grout, &st, Tilt::new(pitch, yaw));
@@ -900,14 +980,14 @@ mod tests {
     fn special_tiles_reflect() {
         for mat in Material::ALL {
             for f in Finish::ALL {
-                let mut d = Document { width_mm: 180.0, height_mm: 130.0, ..Default::default() };
+                let mut d = Document { width_mm: 180.0, height_mm: 130.0, texture: mat, ..Default::default() };
                 let p = RowParams::default();
                 let src = ColorSource { base: f.color(), ..Default::default() };
                 for i in 0..11 {
                     let y = 6.0 + i as f32 * p.spacing();
                     d.add_row(RowKind::Polyline, vec![v2(0.0, y), v2(180.0, y)], false, p.clone(), None, &src);
                 }
-                let st = RenderSettings { material: mat, ..Default::default() };
+                let st = RenderSettings::default();
                 let g = build_gbuffer(&d, 3.0, &st);
                 let at = |t: Tilt| {
                     let img = shade(&g, d.grout, &st, t);
@@ -931,6 +1011,73 @@ mod tests {
                 assert!(to[m] > away[m] * 1.4, "{mat:?} {f:?}: towards {} away {}", to[m], away[m]);
             }
         }
+    }
+
+    /// Every texture in light, mid and dark colours: `cargo test --release texture_shots -- --ignored`.
+    #[test]
+    #[ignore]
+    fn texture_shots() {
+        let dir = shots();
+        let cols = ["#f4f1ea", "#c9a98a", "#7aa2c4", "#8a2b1d", "#3e6b55", "#1c1c1e"];
+        let n = Material::ALL.len();
+        let p = RowParams { length: 18.0, width: 18.0, gap: 2.0, length_min: 16.0, length_max: 20.0, width_min: 16.0, width_max: 20.0, irregularity: 0.15, ..Default::default() };
+        let mut d = Document { width_mm: 20.0 + cols.len() as f32 * 60.0, height_mm: 10.0 + n as f32 * 44.0, grout: Rgb(0xb0, 0xab, 0xa2), ..Default::default() };
+        d.palette = Palette::new("all", Vec::new());
+        for (mi, m) in Material::ALL.into_iter().enumerate() {
+            for (ci, c) in cols.iter().enumerate() {
+                // A tint per material, so each material has colours of its own in the palette.
+                let c = Rgb::hex(c).shade(0.01 * mi as f32);
+                d.palette.colors.push(c);
+                d.palette.set_texture(c, Some(m));
+                for k in 0..2 {
+                    let y = 14.0 + mi as f32 * 44.0 + k as f32 * 20.0;
+                    let x = 10.0 + ci as f32 * 60.0;
+                    d.add_row(RowKind::Polyline, vec![v2(x, y), v2(x + 58.0, y)], false, p.clone(), None, &ColorSource { base: c, ..Default::default() });
+                }
+            }
+        }
+        let st = RenderSettings::default();
+        render_realistic(&d, 8.0, &st).save(dir.join("textures.png")).unwrap();
+        crate::texture::detail(Material::Marble);
+        for m in Material::ALL {
+            let t = crate::texture::detail(m);
+            let img = image::GrayImage::from_raw(crate::texture::MAP as u32, crate::texture::MAP as u32, t.dark.iter().zip(&t.light).map(|(a, b)| (128.0 - *a as f32 * 0.5 + *b as f32 * 0.5) as u8).collect()).unwrap();
+            img.save(dir.join(format!("map-{m:?}.png"))).unwrap();
+        }
+    }
+
+    /// The sample leaf in marble and stone colours, saved as a file: `MOSAIC_DEMO=<path>`.
+    #[test]
+    #[ignore]
+    fn texture_demo_file() {
+        let mut d = sample_leaf();
+        let presets = palette_presets();
+        let marble = presets.iter().find(|p| p.name == "Marble").unwrap().clone();
+        let stone = presets.iter().find(|p| p.name.starts_with("Stone")).unwrap().clone();
+        // The leaf in marble, the border in travertine and stone.
+        let mut pal = marble.clone();
+        for c in &stone.colors {
+            pal.colors.push(*c);
+            pal.textures.insert(c.to_hex(), stone.texture(*c).unwrap());
+        }
+        for c in ["#3e6b55", "#5f8f7e", "#d4efe2", "#2a3f33"] {
+            pal.colors.push(Rgb::hex(c));
+            pal.textures.insert(c.to_string(), Material::Marble);
+        }
+        d.palette = pal.clone();
+        d.palette.name = "Marble and stone".into();
+        for r in &mut d.rows {
+            let border = r.clip == Some(u64::MAX);
+            let choose: Vec<Rgb> = if border { stone.colors.clone() } else { pal.colors.clone() };
+            for c in &mut r.colors {
+                *c = nearest_in_palette(*c, &choose);
+            }
+            r.base_color = nearest_in_palette(r.base_color, &choose);
+        }
+        d.grout = Rgb(0xd8, 0xd2, 0xc6);
+        let path = std::env::var("MOSAIC_DEMO").unwrap_or_else(|_| std::env::temp_dir().join("texture-demo.mosaic").to_string_lossy().into_owned());
+        std::fs::write(&path, serde_json::to_string(&d).unwrap()).unwrap();
+        render_realistic(&d, 3.0, &RenderSettings::default()).save(shots().join("demo-realistic.png")).unwrap();
     }
 
     #[test]
@@ -984,7 +1131,9 @@ mod tests {
         flat.save(dir.join("sun-flat.png")).unwrap();
         // Close-ups at high resolution for each material.
         for mat in Material::ALL {
-            let st = RenderSettings { material: mat, ..Default::default() };
+            let st = RenderSettings::default();
+            let mut sun = sun.clone();
+            sun.texture = mat;
             let t0 = std::time::Instant::now();
             let img = render_realistic(&sun, 12.0, &st);
             eprintln!("{mat:?} 12 px/mm: {:.3} s", t0.elapsed().as_secs_f32());

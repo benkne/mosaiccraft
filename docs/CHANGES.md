@@ -70,3 +70,13 @@ The interface (screenshots: `screenshots/design.png`, `preview.png`, `tiles.png`
 ## Tests
 
 `cargo test --release`: 39 pass (new tests for picture processing, rendering colour fidelity and shadows, tile classification and colour merging).
+
+## 9. Textures, grout view, reset, selection by colour (2026-12-22)
+
+- **Textures per colour** (`Material` and `TextureOf` in `model.rs`, `texture.rs`): glass smalti, vitreous glass, glazed ceramic, stone, marble and travertine. `Palette::textures` maps a colour (hex) to its texture; other colours use `Document::texture`, shades of a palette colour (ΔE ≤ 12) take its texture. Saved in `.mosaic` files and palette JSON (`"texture"`). Presets: Marble → marble, Byzantine → smalti, Venetian glass → vitreous glass, new "Stone & travertine".
+- **Detail maps** (`texture.rs`): one seamless 512 px map per material covering 48 mm (dark, light and relief layers: veins, grain, bands and pores, bubbles, flecks). Each tile shows its own window of it (`Frame::of(row, tile)`), the same in the Design view (textured overlay meshes, `canvas.rs`) and the Preview (albedo and relief, `engine.rs`). The renderer sets each tile's ground so the piece still averages its design colour.
+- **Renderer**: the material is per tile (index in the geometry buffer) instead of one for the whole picture; marble (honed sheen, rounded edges) and travertine (matte, open pores) added. `RenderSettings::material` is gone (the material belongs to the document); the frozen v1 renderer used for the split regression test was removed, since the pictures change on purpose.
+- **UI**: texture chips under Colour, in the swatch menu, the tile menu and ⋯ › Texture of all colours; textured swatches; Preview › Textures shows which textures are on the board and sets the default.
+- **Board pill** (Design and Tiles): Picture on/off (the tiles on the grout alone), grout colour with the usual grouts, textures on/off (also View › Tile textures).
+- **Reset** next to Undo/Redo at the top of the Design inspector (it was at the foot of the panel).
+- **Tile menu › Selection › Only <colour>**: narrows a selection to the tiles of one colour.

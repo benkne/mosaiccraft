@@ -208,13 +208,20 @@ impl MosaicApp {
     fn design_inspector(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let half = (ui.available_width() - 8.0) / 2.0;
-            let b = |t: &str| egui::Button::new(RichText::new(t).color(INK)).min_size(egui::vec2(half, 28.0));
+            let third = (ui.available_width() - 16.0) / 3.0;
+            let b = |t: &str| egui::Button::new(RichText::new(t).color(INK)).min_size(egui::vec2(third, 28.0));
             if ui.add_enabled(!self.undo.is_empty(), b("↶  Undo")).on_hover_text("Undo the last change (Ctrl+Z)").clicked() {
                 self.do_undo();
             }
             if ui.add_enabled(!self.redo.is_empty(), b("↷  Redo")).on_hover_text("Redo (Ctrl+Y)").clicked() {
                 self.do_redo();
+            }
+            if ui
+                .add_enabled(self.doc.tessera_count() > 0, b("⟲  Reset"))
+                .on_hover_text("Remove all tiles from the board and start again (the picture, areas and guide lines stay). Ctrl+Z brings them back.")
+                .clicked()
+            {
+                self.reset_tiles();
             }
         });
         if let Some(b) = self.brush {
@@ -245,15 +252,6 @@ impl MosaicApp {
             self.colour_section(ui, self.tool.makes_tiles());
         }
         ui.add_space(14.0);
-        ui.add_space(6.0);
-        if ui
-            .add_enabled(self.doc.tessera_count() > 0, egui::Button::new(RichText::new("⟲  Reset tiles").color(INK)).min_size(egui::vec2(ui.available_width(), 30.0)))
-            .on_hover_text("Remove all tiles from the board and start again (the picture, areas and guide lines stay). Ctrl+Z brings them back.")
-            .clicked()
-        {
-            self.reset_tiles();
-        }
-        ui.add_space(4.0);
         self.board_section(ui, self.tool == Tool::Hand);
     }
 
@@ -347,7 +345,7 @@ impl MosaicApp {
         ui.horizontal(|ui| {
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), Sense::click());
             let p = ui.painter();
-            crate::canvas::paint_swatch(p, rect, 10, c);
+            crate::canvas::paint_swatch_tex(p, rect, 10, c, Some(self.doc.texture_of().get(c)));
             p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, if resp.hovered() { INK_DIM } else { Color32::from_black_alpha(50) }), egui::StrokeKind::Inside);
             let resp = resp.on_hover_text("Click to mix a colour");
             egui::Popup::from_toggle_button_response(&resp).id(ui.scope_id().with("current-colour-popup")).show(|ui| {
@@ -373,6 +371,23 @@ impl MosaicApp {
                 }
             });
         });
+        if c.finish().is_none() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Texture of this colour").size(12.0).color(INK_MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(self.doc.texture_of().get(c).label()).size(12.0).color(INK_DIM));
+                });
+            });
+            let own = self.doc.palette.texture(c);
+            if let Some(choice) = crate::canvas::texture_chips(ui, c, own, Some(self.doc.texture)) {
+                if choice != own {
+                    self.push_undo();
+                    self.doc.palette.set_texture(c, choice);
+                    self.dirty = true;
+                }
+            }
+        }
         if show_source {
             ui.add_space(4.0);
             ui.label(RichText::new("New tiles get").size(12.0).color(INK_MUTED));
@@ -412,25 +427,32 @@ impl MosaicApp {
             ui.horizontal_wrapped(|ui| {
                 let mut remove: Option<usize> = None;
                 let mut edit: Option<(usize, Rgb)> = None;
+                let mut retexture: Option<(Rgb, Option<Material>)> = None;
                 let s = 24.0;
+                let texture_of = self.doc.texture_of();
                 for (i, c) in self.doc.palette.colors.iter().enumerate() {
+                    let tex = Some(texture_of.get(*c));
                     let selected = *c == self.current_color;
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(s, s), Sense::click());
                     let p = ui.painter();
                     if selected {
                         p.rect_stroke(rect.expand(1.0), CornerRadius::same(7), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
-                        crate::canvas::paint_swatch(p, rect.shrink(3.5), 4, *c);
+                        crate::canvas::paint_swatch_tex(p, rect.shrink(3.5), 4, *c, tex);
                     } else {
                         let rr = rect.shrink(if resp.hovered() { 0.0 } else { 1.0 });
-                        crate::canvas::paint_swatch(p, rr, 5, *c);
+                        crate::canvas::paint_swatch_tex(p, rr, 5, *c, tex);
                         p.rect_stroke(rr, CornerRadius::same(5), Stroke::new(1.0, Color32::from_black_alpha(if resp.hovered() { 110 } else { 45 })), egui::StrokeKind::Inside);
                     }
                     if resp.clicked() {
                         self.current_color = *c;
                     }
+                    let what = match (c.finish(), tex) {
+                        (Some(_), _) | (_, None) => String::new(),
+                        (None, Some(m)) => format!(" · {}", m.label()),
+                    };
                     let tip = match self.doc.palette.label(*c) {
-                        Some(l) => format!("{l}\n{}  (right-click to edit)", c.to_hex()),
-                        None => format!("{}  (right-click to edit)", c.to_hex()),
+                        Some(l) => format!("{l}\n{}{what}  (right-click to edit)", c.to_hex()),
+                        None => format!("{}{what}  (right-click to edit)", c.to_hex()),
                     };
                     let resp = resp.on_hover_text(tip);
                     resp.context_menu(|ui| {
@@ -442,12 +464,19 @@ impl MosaicApp {
                             edit = Some((i, c));
                             ui.close();
                         }
+                        if c.finish().is_none() {
+                            ui.label(RichText::new("Texture").size(12.0).color(INK_MUTED));
+                            if let Some(choice) = crate::canvas::texture_chips(ui, *c, self.doc.palette.texture(*c), Some(self.doc.texture)) {
+                                retexture = Some((*c, choice));
+                            }
+                        }
                         if ui.button("Remove from palette").clicked() {
                             remove = Some(i);
                             ui.close();
                         }
                     });
                 }
+                drop(texture_of);
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(s, s), Sense::click());
                 let hov = resp.hovered();
                 ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(5), Stroke::new(1.0, if hov { ACCENT } else { LINE_STRONG }), egui::StrokeKind::Inside);
@@ -456,9 +485,20 @@ impl MosaicApp {
                     self.doc.palette.colors.push(self.current_color);
                     self.dirty = true;
                 }
+                if let Some((c, m)) = retexture {
+                    if self.doc.palette.texture(c) != m {
+                        self.push_undo();
+                        self.doc.palette.set_texture(c, m);
+                        self.dirty = true;
+                    }
+                }
                 if let Some((i, c)) = edit {
                     let old = self.doc.palette.colors[i];
                     self.doc.palette.colors[i] = c;
+                    // The colour keeps its texture.
+                    if let Some(m) = self.doc.palette.textures.remove(&old.to_hex()) {
+                        self.doc.palette.textures.insert(c.to_hex(), m);
+                    }
                     if self.current_color == old {
                         self.current_color = c;
                     }
@@ -521,6 +561,24 @@ impl MosaicApp {
             }
             ui.close();
         }
+        ui.menu_button("Texture of all colours", |ui| {
+            ui.set_min_width(260.0);
+            muted(ui, "Give every colour of the palette the same texture.");
+            let shared = {
+                let mut it = self.doc.palette.colors.iter().filter(|c| c.finish().is_none()).map(|c| self.doc.palette.texture(*c));
+                let first = it.next().flatten();
+                if it.all(|m| m == first) { first } else { None }
+            };
+            if let Some(choice) = crate::canvas::texture_chips(ui, Rgb(196, 190, 178), shared, Some(self.doc.texture)) {
+                self.push_undo();
+                let cols = self.doc.palette.colors.clone();
+                for c in cols {
+                    self.doc.palette.set_texture(c, choice);
+                }
+                self.dirty = true;
+                ui.close();
+            }
+        });
         if ui.button("Sort by brightness").clicked() {
             self.push_undo();
             self.doc.palette.colors.sort_by_key(|c| c.0 as u32 * 299 + c.1 as u32 * 587 + c.2 as u32 * 114);

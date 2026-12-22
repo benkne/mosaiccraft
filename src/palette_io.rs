@@ -9,20 +9,24 @@
 //!   "version": 1,
 //!   "name": "My glass tiles",
 //!   "colors": [
-//!     { "hex": "#3d6b55", "name": "Jade", "code": "G-112" },
+//!     { "hex": "#3d6b55", "name": "Jade", "code": "G-112", "texture": "smalti" },
 //!     { "rgb": [200, 120, 40], "name": "Amber" },
 //!     "#f4efe6"
-//!   ]
+//!   ],
+//!   "texture": "marble"
 //! }
 //! ```
 //!
 //! - `colors` is required; every entry is either a hex string (`"#rrggbb"`, `"rrggbb"` or `"#rgb"`)
-//!   or an object with `hex` or `rgb` (three numbers 0–255) and optional `name` and `code`.
+//!   or an object with `hex` or `rgb` (three numbers 0–255) and optional `name`, `code` and
+//!   `texture`.
+//! - `texture` (of a colour, or of the whole file for the colours without one) is one of
+//!   `smalti`, `vitreous_glass`, `ceramic`, `stone`, `marble`, `travertine`.
 //! - `format`, `version` and `name` are optional when importing; a plain JSON array of colours
 //!   is accepted as well. Duplicate colours are listed once.
 
 use crate::app::MosaicApp;
-use crate::model::{Palette, Rgb};
+use crate::model::{Material, Palette, Rgb};
 use serde_json::{json, Value};
 
 pub const FORMAT: &str = "mosaiccraft-palette";
@@ -42,6 +46,13 @@ fn parse_hex(s: &str) -> Result<Rgb, String> {
 /// Parse a palette from JSON text (see the module documentation for the format).
 pub fn parse(text: &str, fallback_name: &str) -> Result<Palette, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("Not valid JSON: {e}"))?;
+    let texture_in = |o: &serde_json::Map<String, Value>, what: &str| -> Result<Option<Material>, String> {
+        match o.get("texture").or_else(|| o.get("material")).and_then(|t| t.as_str()) {
+            None => Ok(None),
+            Some(t) => Material::from_key(t).map(Some).ok_or_else(|| format!("{what}: unknown texture “{t}” (use smalti, vitreous_glass, ceramic, stone, marble or travertine)")),
+        }
+    };
+    let mut all_texture = None;
     let (name, list) = match &v {
         Value::Array(a) => (fallback_name.to_string(), a.clone()),
         Value::Object(o) => {
@@ -52,12 +63,14 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Palette, String> {
             }
             let list = o.get("colors").or_else(|| o.get("colours")).and_then(|c| c.as_array()).ok_or("The file has no “colors” list")?;
             let name = o.get("name").and_then(|n| n.as_str()).unwrap_or(fallback_name).to_string();
+            all_texture = texture_in(o, "The palette")?;
             (name, list.clone())
         }
         _ => return Err("Expected an object with a “colors” list".into()),
     };
     let mut pal = Palette::new(name, Vec::new());
     for (i, e) in list.iter().enumerate() {
+        let mut texture = None;
         let (c, label) = match e {
             Value::String(s) => (parse_hex(s)?, None),
             Value::Object(o) => {
@@ -80,6 +93,7 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Palette, String> {
                     (None, Some(c)) => Some(c.to_string()),
                     (None, None) => None,
                 };
+                texture = texture_in(o, &format!("Colour {}", i + 1))?;
                 (c, label)
             }
             _ => return Err(format!("Colour {}: expected a hex string or an object", i + 1)),
@@ -89,6 +103,9 @@ pub fn parse(text: &str, fallback_name: &str) -> Result<Palette, String> {
         }
         if let Some(l) = label {
             pal.labels.insert(c.to_hex(), l);
+        }
+        if let Some(m) = texture.or(all_texture) {
+            pal.textures.insert(c.to_hex(), m);
         }
     }
     if pal.colors.is_empty() {
@@ -102,16 +119,19 @@ pub fn to_json(p: &Palette) -> String {
     let colors: Vec<Value> = p
         .colors
         .iter()
-        .map(|c| match p.label(*c) {
-            Some(l) => {
+        .map(|c| {
+            let mut e = json!({ "hex": c.to_hex() });
+            if let Some(l) = p.label(*c) {
                 let mut parts = l.splitn(2, " · ");
-                let name = parts.next().unwrap_or("");
-                match parts.next() {
-                    Some(code) => json!({ "hex": c.to_hex(), "name": name, "code": code }),
-                    None => json!({ "hex": c.to_hex(), "name": name }),
+                e["name"] = json!(parts.next().unwrap_or(""));
+                if let Some(code) = parts.next() {
+                    e["code"] = json!(code);
                 }
             }
-            None => json!({ "hex": c.to_hex() }),
+            if let Some(m) = p.texture(*c) {
+                e["texture"] = json!(m.key());
+            }
+            e
         })
         .collect();
     let v = json!({ "format": FORMAT, "version": 1, "name": p.name, "colors": colors });
@@ -185,6 +205,17 @@ mod tests {
         let back = parse(&to_json(&q), "y").unwrap();
         assert_eq!(back.colors, q.colors);
         assert_eq!(back.labels, q.labels);
+    }
+
+    #[test]
+    fn textures_are_read_and_written() {
+        let t = r##"{ "texture": "marble", "colors": [ { "hex": "#ffffff", "texture": "Vitreous glass" }, "#000000" ] }"##;
+        let p = parse(t, "x").unwrap();
+        assert_eq!(p.texture(Rgb(255, 255, 255)), Some(Material::VitreousGlass));
+        assert_eq!(p.texture(Rgb(0, 0, 0)), Some(Material::Marble));
+        let back = parse(&to_json(&p), "y").unwrap();
+        assert_eq!(back.textures, p.textures);
+        assert!(parse(r##"{ "colors": [ { "hex": "#fff", "texture": "cheese" } ] }"##, "x").unwrap_err().contains("texture"));
     }
 
     #[test]

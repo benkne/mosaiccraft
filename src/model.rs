@@ -64,6 +64,118 @@ impl Finish {
     }
 }
 
+/// What a tile is made of: decides its surface pattern (veins, grain, bubbles), gloss, edges and
+/// colour variation, in the Design view and in the realistic Preview. Each colour of the palette
+/// can have its own; colours without one use the document's default (`Document::texture`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Material {
+    GlassSmalti,
+    VitreousGlass,
+    GlazedCeramic,
+    MatteStone,
+    Marble,
+    Travertine,
+}
+
+impl Material {
+    pub const ALL: [Material; 6] = [Material::GlassSmalti, Material::VitreousGlass, Material::GlazedCeramic, Material::MatteStone, Material::Marble, Material::Travertine];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Material::GlassSmalti => "Glass smalti",
+            Material::VitreousGlass => "Vitreous glass",
+            Material::GlazedCeramic => "Glazed ceramic",
+            Material::MatteStone => "Stone",
+            Material::Marble => "Marble",
+            Material::Travertine => "Travertine",
+        }
+    }
+
+    /// Short name for small buttons.
+    pub fn short(self) -> &'static str {
+        match self {
+            Material::GlassSmalti => "Smalti",
+            Material::VitreousGlass => "Glass",
+            Material::GlazedCeramic => "Ceramic",
+            Material::MatteStone => "Stone",
+            Material::Marble => "Marble",
+            Material::Travertine => "Travertine",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Material::GlassSmalti => "Hand-cut enamel glass: uneven, pitted, glossy faces with small bubbles, every piece set at its own angle",
+            Material::VitreousGlass => "Pressed glass tiles: flat glossy tops with bevelled edges and fine sparkling flecks",
+            Material::GlazedCeramic => "Ceramic with a glaze: smooth, satin to glossy, rounded edges",
+            Material::MatteStone => "Natural stone or unglazed ceramic: matte, grainy and speckled, more colour variation",
+            Material::Marble => "Honed marble: veins and soft clouds running through each piece, a gentle sheen",
+            Material::Travertine => "Travertine: layered bands and small open pores, matte",
+        }
+    }
+
+    /// Name in palette files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Material::GlassSmalti => "smalti",
+            Material::VitreousGlass => "vitreous_glass",
+            Material::GlazedCeramic => "ceramic",
+            Material::MatteStone => "stone",
+            Material::Marble => "marble",
+            Material::Travertine => "travertine",
+        }
+    }
+
+    /// Read a palette file's texture name (also the labels and a few common words).
+    pub fn from_key(s: &str) -> Option<Material> {
+        let k = s.trim().to_lowercase().replace([' ', '-'], "_");
+        Material::ALL.into_iter().find(|m| m.key() == k || m.label().to_lowercase().replace(' ', "_") == k).or(match k.as_str() {
+            "glass" | "vitreous" => Some(Material::VitreousGlass),
+            "glass_smalti" | "enamel" => Some(Material::GlassSmalti),
+            "glazed_ceramic" | "porcelain" => Some(Material::GlazedCeramic),
+            "matte_stone" | "natural_stone" | "limestone" | "granite" => Some(Material::MatteStone),
+            _ => None,
+        })
+    }
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Material::GlassSmalti
+    }
+}
+
+/// Which texture each tile colour has: its own (exact, or that of the palette colour it is a
+/// shade of) or the document's default.
+pub struct TextureOf<'a> {
+    textures: &'a std::collections::BTreeMap<String, Material>,
+    palette: Vec<(Rgb, [f32; 3])>,
+    default: Material,
+    cache: std::cell::RefCell<std::collections::HashMap<Rgb, Material>>,
+}
+
+impl TextureOf<'_> {
+    /// Colours this close (ΔE) to a palette colour count as a shade of it.
+    const SHADE_DE: f32 = 12.0;
+
+    pub fn get(&self, c: Rgb) -> Material {
+        if let Some(m) = self.cache.borrow().get(&c) {
+            return *m;
+        }
+        let m = self.textures.get(&c.to_hex()).copied().unwrap_or_else(|| {
+            let l = to_lab(c);
+            let near = self.palette.iter().map(|(p, pl)| (*p, lab_dist2(l, *pl))).min_by(|a, b| a.1.total_cmp(&b.1));
+            match near {
+                Some((p, d2)) if d2 <= Self::SHADE_DE * Self::SHADE_DE => self.textures.get(&p.to_hex()).copied().unwrap_or(self.default),
+                _ => self.default,
+            }
+        });
+        self.cache.borrow_mut().insert(c, m);
+        m
+    }
+}
+
 /// Tiny deterministic random generator (SplitMix64).
 #[derive(Clone, Debug)]
 pub struct Rng(u64);
@@ -479,11 +591,31 @@ pub struct Palette {
     /// Optional names / supplier codes of the colours, by hex ("#3d6b55" → "Jade · G-112").
     #[serde(default)]
     pub labels: std::collections::BTreeMap<String, String>,
+    /// Textures of the colours that have their own, by hex ("#f4f1ea" → Marble).
+    #[serde(default)]
+    pub textures: std::collections::BTreeMap<String, Material>,
 }
 
 impl Palette {
     pub fn new(name: impl Into<String>, colors: Vec<Rgb>) -> Palette {
-        Palette { name: name.into(), colors, labels: Default::default() }
+        Palette { name: name.into(), colors, labels: Default::default(), textures: Default::default() }
+    }
+    /// The same palette with one texture for every colour.
+    pub fn with_texture(mut self, m: Material) -> Palette {
+        for c in &self.colors {
+            self.textures.insert(c.to_hex(), m);
+        }
+        self
+    }
+    /// The texture a colour was given, if any.
+    pub fn texture(&self, c: Rgb) -> Option<Material> {
+        self.textures.get(&c.to_hex()).copied()
+    }
+    pub fn set_texture(&mut self, c: Rgb, m: Option<Material>) {
+        match m {
+            Some(m) => self.textures.insert(c.to_hex(), m),
+            None => self.textures.remove(&c.to_hex()),
+        };
     }
     /// The name of a colour, if the palette has one.
     pub fn label(&self, c: Rgb) -> Option<&str> {
@@ -521,6 +653,9 @@ pub struct Document {
     pub next_id: u64,
     #[serde(default = "default_dpi")]
     pub dpi: u32,
+    /// Texture of the tiles whose colour has none of its own (see `Palette::textures`).
+    #[serde(default)]
+    pub texture: Material,
     /// Pixels of the reference photo (loaded by the app, not saved in the file).
     #[serde(skip)]
     pub photo: Option<std::sync::Arc<PhotoPixels>>,
@@ -532,7 +667,7 @@ fn default_dpi() -> u32 {
 
 pub fn palette_presets() -> Vec<Palette> {
     let p = |name: &str, hexes: &[&str]| Palette::new(name, hexes.iter().map(|h| Rgb::hex(h)).collect());
-    vec![
+    let mut v = vec![
         p(
             "Atelier",
             &[
@@ -563,7 +698,33 @@ pub fn palette_presets() -> Vec<Palette> {
                 "#4cc9f0", "#2a9d8f", "#52b788", "#1b4332", "#000000", "#c0c0c0", "#d4af37",
             ],
         ),
-    ]
+    ];
+    // Real ranges come in one material: the presets carry it as the texture of their colours.
+    for pal in &mut v {
+        let m = match pal.name.as_str() {
+            "Byzantine" => Some(Material::GlassSmalti),
+            "Marble" => Some(Material::Marble),
+            "Venetian glass" => Some(Material::VitreousGlass),
+            _ => None,
+        };
+        if let Some(m) = m {
+            *pal = std::mem::replace(pal, Palette::new("", Vec::new())).with_texture(m);
+        }
+    }
+    // Natural stone: travertine in the warm light tones, matte stone for the rest.
+    let mut stone = p(
+        "Stone & travertine",
+        &[
+            "#efe6d6", "#e4d5bc", "#d6c09f", "#c8ab85", "#b79470", "#9c7b5c", "#7d6650", "#a3a49c", "#7f837d", "#5c615e",
+            "#3f4442", "#b46f4c", "#8e4f3a", "#c9b27c", "#6f7a5a",
+        ],
+    )
+    .with_texture(Material::MatteStone);
+    for h in ["#efe6d6", "#e4d5bc", "#d6c09f", "#c8ab85", "#b79470"] {
+        stone.textures.insert(h.to_string(), Material::Travertine);
+    }
+    v.push(stone);
+    v
 }
 
 impl Default for Document {
@@ -581,6 +742,7 @@ impl Default for Document {
             reference: None,
             next_id: 1,
             dpi: 150,
+            texture: Material::GlassSmalti,
             photo: None,
         }
     }
@@ -635,6 +797,16 @@ impl ColorSource<'_> {
 }
 
 impl Document {
+    /// Looks up the texture of tile colours (see `TextureOf`).
+    pub fn texture_of(&self) -> TextureOf<'_> {
+        TextureOf {
+            textures: &self.palette.textures,
+            palette: self.palette.colors.iter().filter(|c| c.finish().is_none()).map(|c| (*c, to_lab(*c))).collect(),
+            default: self.texture,
+            cache: Default::default(),
+        }
+    }
+
     pub fn new_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
